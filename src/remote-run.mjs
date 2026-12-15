@@ -29,7 +29,6 @@ export function validateTask(raw) {
   return {mode,profile:profile.name,repository,sha:raw.sha??'',prompt,model};
 }
 export function classifyModelOutput(result, expectedSmoke=false) {
-  const all=String(result.stdout??'')+'\n'+String(result.stderr??'');
   let answer='', errors=[];
   for(const line of String(result.stdout??'').split(/\r?\n/)){
     try {
@@ -38,8 +37,11 @@ export function classifyModelOutput(result, expectedSmoke=false) {
       if(item.type==='error') errors.push(JSON.stringify(item.error??item));
     }catch{}
   }
-  if(/FreeUsageLimitError|provider\.free-limit|free usage limit/i.test(all))return {status:'provider_limit'};
-  if(/rate.limit|rate limit|too many requests|\b429\b/i.test(all))return {status:'rate_limit'};
+  // Normal model text, tool output and code may discuss rate limits.
+  // Only structured error events or stderr of an unsuccessful process can signal one.
+  const failure=errors.join('\n')+(result.status!==0?'\n'+String(result.stderr??''):'');
+  if(/FreeUsageLimitError|provider\.free-limit|free usage limit/i.test(failure))return {status:'provider_limit'};
+  if(/rate.limit|rate limit|too many requests|\b429\b/i.test(failure))return {status:'rate_limit'};
   if(result.status!==0 || errors.length)return {status:'model_error'};
   if(expectedSmoke)return {status:answer.trim()==='330'?'succeeded':'unexpected_answer'};
   return {status:'succeeded'};

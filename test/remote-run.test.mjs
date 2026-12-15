@@ -57,3 +57,11 @@ test('telemetry probe is bounded to the worker repo and never invokes a model',a
   assert.deepEqual(pauses,[22000,22000,22000]);
  }finally{rmSync(home,{recursive:true,force:true});}
 });
+
+test('model text and tool output mentioning provider errors are not actual limits',()=>{
+ const stdout=[{type:'text',part:{text:'Handle FreeUsageLimitError and 429'}},{type:'tool_use',part:{state:{output:'provider.free-limit'}}}].map(JSON.stringify).join('\n');
+ assert.equal(classifyModelOutput({status:0,stdout,stderr:'test rate limit warning'}).status,'succeeded');
+ assert.equal(classifyModelOutput({status:1,stdout,stderr:'unrelated error'}).status,'model_error');
+ assert.equal(classifyModelOutput({status:0,stdout:JSON.stringify({type:'error',error:{name:'FreeUsageLimitError'}})}).status,'provider_limit');
+ assert.equal(classifyModelOutput({status:1,stderr:'HTTP 429 Too Many Requests'}).status,'rate_limit');
+});
