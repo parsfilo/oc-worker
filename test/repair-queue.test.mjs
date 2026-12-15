@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {validateQueue,selectRepair,recoverDispatch} from '../src/repair-queue.mjs';
+import {validateQueue,selectRepair,recoverDispatch,resumeRepair} from '../src/repair-queue.mjs';
 const workspace='11111111-1111-1111-1111-111111111111',project='22222222-2222-2222-2222-222222222222';
 const repo='parsfilo/oc-worker',head='a'.repeat(40),workflow='b'.repeat(40);
 const now='2026-12-16T00:01:00.000Z',createdAt='2026-12-16T00:00:00.000Z',expiresAt='2026-12-16T06:00:00.000Z';
@@ -58,4 +58,17 @@ test('scheduler calls only one registered controller step and does not merge or 
  assert.doesNotMatch(script,/gh pr merge|issue status \$entry\.issue done|gh workflow run/);
  assert.match(controller,/Resolve-Dispatch \$attempt/);assert.match(controller,/dispatch_key=\x27\+\$attempt\.dispatchKey/);
  assert.match(workflow,/run-name:.*inputs\.dispatch_key/);assert.match(workflow,/\^repair-\[a-f0-9\]\{32\}\$/);
+});
+
+test('explicit resume can only continue an already pending scoped attempt',()=>{
+ const q={...queue,entries:[{...entry,state:'blocked'}]};
+ const args={...input,queue:q,journals:[journal],requested:entry};
+ assert.deepEqual(resumeRepair(args),{state:'resumed',number:10});
+ for(const patch of [{journals:[]},{journals:[{...journal,attempts:[{headSha:head,phase:'stopped'}]}]},{requested:{...entry,allowedPath:'test/worker.test.mjs'}},{requested:{...entry,issueUuid:'44444444-4444-4444-4444-444444444444'}},{now:'2026-12-16T07:00:00Z'},{journals:[journal,{...journal,number:99}]}])
+  assert.throws(()=>resumeRepair({...args,...patch}));
+});
+test('dispatch binding failures retain the already recorded run for the next tick',()=>{
+ const controller=readFileSync(new URL('../scripts/repair-pr.ps1',import.meta.url),'utf8');
+ assert.match(controller,/phase='running';Save-State\s+\/\*|phase='running';Save-State\s+#/);
+ assert.match(controller,/catch\{Write-Output \('REPAIR_BIND_PENDING/);
 });

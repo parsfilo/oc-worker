@@ -56,6 +56,21 @@ export function selectRepair({queue,workspace,project,journals=[],now}){
  const next=available.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.number-b.number)[0];
  return next?{state:'selected',number:next.number,reason:'next_authorized_repair'}:{state:'idle',reason:'no_authorized_repair'};
 }
+export function resumeRepair({queue,workspace,project,journals,now,requested}){
+ validateQueue(queue,workspace,project);
+ const e=queue.entries.find(x=>x.number===requested?.number);
+ if(!e||e.state!=='blocked'||e.expectedHead!==requested.expectedHead||e.branch!==requested.branch||
+    e.allowedPath!==requested.allowedPath||e.issue!==requested.issue||e.issueUuid!==requested.issueUuid)
+   throw new Error('Resume scope mismatch');
+ const j=journals.find(x=>x.number===e.number);
+ if(!j||!Array.isArray(j.attempts)||!j.attempts.some(a=>pending.has(a.phase)))
+   throw new Error('Resume requires an existing pending attempt');
+ const copy={...queue,entries:queue.entries.map(x=>x.number===e.number?{...x,state:'queued'}:x)};
+ const result=selectRepair({queue:copy,workspace,project,journals,now});
+ if(result.state!=='selected'||result.number!==e.number||result.reason!=='resume_pending_repair')
+   throw new Error('Pending attempt cannot be resumed');
+ return {state:'resumed',number:e.number};
+}
 export function recoverDispatch({attempt,response,now}){
  if(attempt?.phase!=='intent'||!sha(attempt.workflowSha)||!sha(attempt.headSha)||
     typeof attempt.dispatchKey!=='string'||!/^repair-[a-f0-9]{32}$/.test(attempt.dispatchKey)||
@@ -81,7 +96,7 @@ export function recoverDispatch({attempt,response,now}){
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{
   const input=JSON.parse(readFileSync(0,'utf8'));
-  const result=process.argv[2]==='recover'?recoverDispatch(input):process.argv[2]==='validate'?validateQueue(input.queue,input.workspace,input.project):selectRepair(input);
+  const result=process.argv[2]==='recover'?recoverDispatch(input):process.argv[2]==='resume'?resumeRepair(input):process.argv[2]==='validate'?validateQueue(input.queue,input.workspace,input.project):selectRepair(input);
   console.log(JSON.stringify(result));
  }catch(error){console.error(error.message);process.exitCode=1;}
 }

@@ -257,8 +257,10 @@ try{
       Write-Output 'REPAIR_DISPATCH_PENDING';if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds};continue
     }
     $attempt.runId=$Matches[1];$attempt.phase='running';Save-State
-    $null=Get-VerifiedRun $attempt
-    Bind-Run $attempt
+    # The run can be accepted before the read API exposes its identity.
+    # Keep the recorded run and let the next bounded tick verify it again.
+    try{$null=Get-VerifiedRun $attempt;Bind-Run $attempt}
+    catch{Write-Output ('REPAIR_BIND_PENDING '+$Number+' '+$attempt.runId);if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds};continue}
     Write-Output ('REPAIR_DISPATCHED '+$Number+' '+$attempt.runId)
     if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds}
   }

@@ -1,5 +1,5 @@
 param(
-  [Parameter(Mandatory=$true)][ValidateSet('register','tick','status')][string]$Operation,
+  [Parameter(Mandatory=$true)][ValidateSet('register','tick','status','resume')][string]$Operation,
   [Parameter(Mandatory=$true)][string]$WorkspaceId,
   [Parameter(Mandatory=$true)][string]$ProjectId,
   [int]$Number=0,
@@ -88,6 +88,16 @@ try{
     $journals+=@($journal)
     if($journals.Count -gt 100){throw 'Too many repair journals'}
   }
+  if($Operation -eq 'resume'){
+    if($IssueId -notmatch '^[A-Z][A-Z0-9]+-[1-9][0-9]*$'){throw 'Explicit issue scope required'}
+    $issue=Read-Issue $IssueId
+    if($issue.assignee_id -or $issue.status -notin @('backlog','todo','in_progress','in_review')){throw 'Issue not available'}
+    $requested=@{number=$Number;expectedHead=$ExpectedHead;branch=$Branch;allowedPath=$AllowedPath;issue=$IssueId;issueUuid=[string]$issue.id}
+    $result=Invoke-Policy 'resume' @{queue=$queue;workspace=$WorkspaceId;project=$ProjectId;journals=$journals;requested=$requested;now=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')}
+    if($result.state -ne 'resumed' -or $result.number -ne $Number){throw 'Resume rejected'}
+    $entry=@($queue.entries|Where-Object {$_.number -eq $Number})[0]
+    Set-EntryState $entry 'queued';Write-Output ('REPAIR_QUEUE_RESUMED '+$Number);exit 0
+  }
   $decision=Invoke-Policy 'select' @{queue=$queue;workspace=$WorkspaceId;project=$ProjectId;journals=$journals;now=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')}
   if($decision.state -notin @('selected','expired')){Write-Output ('REPAIR_QUEUE_'+$decision.state.ToUpperInvariant()+' '+$decision.reason);exit 0}
   $entry=@($queue.entries|Where-Object {$_.number -eq $decision.number})[0]
@@ -101,6 +111,7 @@ try{
   $run.output|Write-Output
   if($run.code -eq 10){Write-Output 'REPAIR_QUEUE_PENDING';exit 0}
   if($run.code -ne 0){
+    $entry|Add-Member -NotePropertyName lastCode -NotePropertyValue $run.code -Force
     Set-EntryState $entry 'blocked';Write-Output ('REPAIR_QUEUE_BLOCKED '+$entry.number+' code='+$run.code)
     exit 0
   }
