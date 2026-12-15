@@ -64,3 +64,42 @@ test('reconciliation refuses merge commit, wrong parent, other paths and mode ch
   assert.throws(()=>reconcilePublication({...publication,...patch}));
  }
 });
+
+
+const sourceScope={...scope,allowedPath:'src/worker.mjs'};
+const sourcePR={...pr,baseRefOid:'d'.repeat(40),changedFiles:1};
+const regression={filename:'test/worker.test.mjs',status:'modified'};
+const sourceFile={filename:'src/worker.mjs',status:'modified'};
+const sourceEvidence={...evidence,changedFilesComplete:true,changedFiles:[regression]};
+test('source repair requires a separately written regression and exact PR file evidence',()=>{
+ const plan=planRepair(sourcePR,sourceScope,sourceEvidence);
+ assert.equal(plan.state,'dispatch');assert.equal(plan.allowedPath,sourceScope.allowedPath);
+ assert.deepEqual(plan.sourceProof,{baseSha:sourcePR.baseRefOid,files:[regression.filename]});
+ assert.match(plan.prompt,/Do not alter tests/);
+ const both=planRepair({...sourcePR,changedFiles:2},sourceScope,{...sourceEvidence,changedFiles:[sourceFile,regression]});
+ assert.equal(both.state,'dispatch');
+ for(const e of [{...sourceEvidence,changedFilesComplete:false},{...sourceEvidence,changedFiles:[]},{...sourceEvidence,changedFiles:[sourceFile]},{...sourceEvidence,changedFiles:[{...regression,status:'renamed'}]},{...sourceEvidence,changedFiles:[{filename:'.github/workflows/ci.yml',status:'modified'}]}])
+   assert.throws(()=>planRepair(sourcePR,sourceScope,e));
+ assert.throws(()=>planRepair({...sourcePR,changedFiles:2},sourceScope,sourceEvidence));
+ assert.throws(()=>planRepair({...sourcePR,baseRefOid:''},sourceScope,sourceEvidence));
+ assert.throws(()=>planRepair({...sourcePR,changedFiles:2},sourceScope,{...sourceEvidence,changedFiles:[regression,regression]}));
+});
+test('source candidate cannot change the independent regression or replace a test-only plan',()=>{
+ const plan=planRepair(sourcePR,sourceScope,sourceEvidence);
+ const run={workflowName:'Remote worker',event:'workflow_dispatch',status:'completed',conclusion:'success',jobs:[{status:'completed',conclusion:'success'}]};
+ const receipt={status:'succeeded',modelOutcome:'succeeded',validation:'passed',repository:scope.repository,sha:h};
+ const candidate={readyForReview:true,sha:h,repository:scope.repository};
+ const input={scope:sourceScope,plan,run,receipt,candidate,changedPaths:[sourceScope.allowedPath],parentSha:h};
+ assert.equal(verifyRepairReceipt(input).state,'candidate_verified');
+ for(const patch of [{changedPaths:[regression.filename]},{changedPaths:[sourceScope.allowedPath,regression.filename]},{plan:planRepair(pr,scope,evidence)},{plan:{...plan,sourceProof:null}}])
+   assert.throws(()=>verifyRepairReceipt({...input,...patch}));
+ for(const p of ['src/pr-repair.mjs','src/remote-run.mjs','src/catalog.mjs','scripts/repair-pr.ps1','package.json'])
+   assert.throws(()=>planRepair(sourcePR,{...sourceScope,allowedPath:p},sourceEvidence));
+});
+test('source publication reconciliation keeps the same source-only plan',()=>{
+ const attempt={...publication.attempt,plan:planRepair(sourcePR,sourceScope,sourceEvidence)};
+ const input={...publication,scope:sourceScope,attempt,pr:{...sourcePR,headRefOid:next},changedPaths:[sourceScope.allowedPath]};
+ assert.equal(reconcilePublication(input).state,'published');
+ assert.throws(()=>reconcilePublication({...input,changedPaths:[regression.filename]}));
+ assert.throws(()=>reconcilePublication({...input,attempt:{...attempt,plan:publication.attempt.plan}}));
+});

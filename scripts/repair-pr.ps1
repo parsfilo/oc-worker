@@ -15,7 +15,7 @@ $ErrorActionPreference='Stop'
 $repo='parsfilo/oc-worker'
 $root=Split-Path $PSScriptRoot -Parent
 if((git -C $root remote get-url origin) -ne 'https://github.com/parsfilo/oc-worker.git'){throw 'Wrong controller checkout'}
-if($Number -lt 1 -or $ExpectedHead -notmatch '^[a-f0-9]{40}$' -or $Branch -notmatch '^(worker|repair)/[A-Za-z0-9][A-Za-z0-9_-]{0,80}$' -or $AllowedPath -notmatch '^test/[A-Za-z0-9_-]+\.test\.mjs$' -or $Model -notmatch '^opencode/[a-z0-9][a-z0-9._-]*$'){throw 'Invalid repair scope'}
+if($Number -lt 1 -or $ExpectedHead -notmatch '^[a-f0-9]{40}$' -or $Branch -notmatch '^(worker|repair)/[A-Za-z0-9][A-Za-z0-9_-]{0,80}$' -or $AllowedPath -notmatch '^(?:test/[A-Za-z0-9_-]+\.test\.mjs|src/worker\.mjs)$' -or $Model -notmatch '^opencode/[a-z0-9][a-z0-9._-]*$'){throw 'Invalid repair scope'}
 $common=(git -C $root rev-parse --path-format=absolute --git-common-dir).Trim()
 if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $common -PathType Container)){throw 'Git metadata unavailable'}
 $journal=Join-Path $common ('oc-pr-repair-'+$Number+'.json')
@@ -37,7 +37,7 @@ function Save-State {
   }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force}}
 }
 function Get-PR {
-  Invoke-Json 'gh' @('pr','view',[string]$Number,'-R',$repo,'--json','number,state,isDraft,headRefOid,headRefName,baseRefName,headRepository,headRepositoryOwner,isCrossRepository,author,mergeStateStatus,reviewDecision,statusCheckRollup,comments,url')
+  Invoke-Json 'gh' @('pr','view',[string]$Number,'-R',$repo,'--json','number,state,isDraft,headRefOid,headRefName,baseRefName,baseRefOid,changedFiles,headRepository,headRepositoryOwner,isCrossRepository,author,mergeStateStatus,reviewDecision,statusCheckRollup,comments,url')
 }
 function Get-Scope {
   @{repository=$repo;number=$Number;headSha=[string]$state.currentHead;branch=$Branch;allowedPath=$AllowedPath}
@@ -57,7 +57,15 @@ function Get-Plan([switch]$BeforePublish){
   $reviews=@(Get-Comments ('repos/'+$repo+'/pulls/'+$Number+'/comments'))
   $history=@($state.attempts)
   if($BeforePublish){$history=@($history|Where-Object {$_.headSha -ne $state.currentHead})}
-  $inputJson=@{pr=$pr;scope=(Get-Scope);evidence=@{reviewComments=$reviews;reviewEvidenceComplete=$true;attempts=$history}}|ConvertTo-Json -Depth 40 -Compress
+  $files=@();$filesComplete=$false
+  if($AllowedPath -eq 'src/worker.mjs'){
+    if($pr.changedFiles -lt 1 -or $pr.changedFiles -gt 2){throw 'Source repair PR has unapproved scope'}
+    $files=@((Invoke-Json 'gh' @('api',('repos/'+$repo+'/pulls/'+$Number+'/files?per_page=100'),'--jq','[.[]|{filename,status}]'))|ForEach-Object {$_})
+    $fresh=Get-PR
+    if($fresh.headRefOid -ne $pr.headRefOid -or $fresh.baseRefOid -ne $pr.baseRefOid -or $fresh.changedFiles -ne $pr.changedFiles -or $files.Count -ne $pr.changedFiles){throw 'Source scope evidence changed'}
+    $filesComplete=$true
+  }
+  $inputJson=@{pr=$pr;scope=(Get-Scope);evidence=@{reviewComments=$reviews;reviewEvidenceComplete=$true;attempts=$history;changedFiles=$files;changedFilesComplete=$filesComplete}}|ConvertTo-Json -Depth 40 -Compress
   $raw=$inputJson|node (Join-Path $root 'src/pr-repair.mjs')
   if($LASTEXITCODE -ne 0){throw 'Repair planning failed'}
   $raw|ConvertFrom-Json
@@ -143,6 +151,7 @@ function Apply-Repair($attempt,$run){
     if((git -C $root rev-parse ($commit+'^')).Trim() -ne $state.currentHead){throw 'Repair parent mismatch'}
     $fresh=Get-Plan -BeforePublish
     if($fresh.state -ne 'dispatch' -or $fresh.prompt -ne $attempt.plan.prompt -or
+       (ConvertTo-Json -InputObject $fresh.sourceProof -Depth 8 -Compress) -ne (ConvertTo-Json -InputObject $attempt.plan.sourceProof -Depth 8 -Compress) -or
        (ConvertTo-Json -InputObject $fresh.checks -Depth 8 -Compress) -ne (ConvertTo-Json -InputObject $attempt.plan.checks -Depth 8 -Compress) -or
        (ConvertTo-Json -InputObject $fresh.findings -Depth 8 -Compress) -ne (ConvertTo-Json -InputObject $attempt.plan.findings -Depth 8 -Compress)){throw 'Repair evidence changed; review before publishing'}
     $hooks=Join-Path $folder 'no-hooks';New-Item -ItemType Directory -Path $hooks|Out-Null
