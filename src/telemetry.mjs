@@ -1,7 +1,6 @@
 import {appendFileSync, mkdirSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {join} from 'node:path';
-import {createNoticePublisher} from './live-events.mjs';
 const types=new Set(['step_start','step_finish','tool_use','tool_result','tool','text','reasoning','error','session_start','session_end']);
 function identifier(value){
   const input=typeof value==='string'?value:'';
@@ -27,14 +26,12 @@ export function createTelemetrySink(directory,{write=appendFileSync,log=console.
   mkdirSync(directory,{recursive:true});
   const filepath=join(directory,'events.jsonl');
   let events=0;
-  const publish=process.env.GITHUB_ACTIONS==="true" && process.env.OC_LIVE_NOTICES==="true"?createNoticePublisher({log}):()=>{};
   return {onLine(line){
     const safe=summarizeOpenCodeEvent(line,now());
     if(!safe)return;
     if(events++>=2000)return;
     write(filepath,JSON.stringify(safe)+'\n',{encoding:'utf8',mode:0o600});
     log('[worker:event] '+safe.kind+(safe.tool?' '+safe.tool+' '+safe.toolStatus:'')+' @ '+safe.at);
-    publish(safe,events);
   },get count(){return Math.min(events,2000);}};
 }
 export function streamOpenCode(command,args,options,onLine,{spawnFn=spawn,timeoutMs=240000}={}){

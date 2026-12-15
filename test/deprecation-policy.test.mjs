@@ -15,3 +15,10 @@ test('workflows do not pin deprecated Node runtimes or legacy upload action',()=
    assert.doesNotMatch(content,/actions\/setup-node@[^\n]*#\s*v[1-6](?:\.|\b)/);
  }
 });
+test('pinned OpenCode installs explicitly allow only its lifecycle script',()=>{
+ for(const name of ['remote-worker.yml','runtime-check.yml']){
+   const content=readFileSync(new URL('../.github/workflows/'+name,import.meta.url),'utf8');
+   assert.ok(content.includes('npm install --global --strict-allow-scripts --allow-scripts=@opencode/cli'));
+   assert.doesNotMatch(content,/dangerously-allow-all-scripts/);
+ }
+});

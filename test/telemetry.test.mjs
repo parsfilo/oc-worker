@@ -26,3 +26,9 @@ test('sink persists sanitized JSONL with bounded event descriptions',()=>{
  assert.doesNotMatch(written,/secret message/);
  assert.equal(JSON.parse(written).kind,'step_start');
 });
+test('direct Chrome DevTools calls preserve exact tool identity and hide results',()=>{
+ const event=summarizeOpenCodeEvent(JSON.stringify({type:'tool_use',part:{tool:'chrome-devtools_click',state:{status:'completed',input:{uid:'PRIVATE'},output:'PRIVATE'}}}));
+ assert.equal(event.tool,'chrome-devtools_click');
+ assert.equal(event.toolStatus,'completed');
+ assert.doesNotMatch(JSON.stringify(event),/PRIVATE|input|output/);
+});

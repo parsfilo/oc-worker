@@ -110,7 +110,6 @@ jobs:
           node src/profile-verify.mjs "$OC_PROFILE" | tee output/profile-check.json
       - name: Execute public pilot
         env:
-          OC_LIVE_NOTICES: 'true'
           OC_MODE: ${{ inputs.mode }}
           OC_PROFILE: ${{ inputs.profile }}
           OC_TARGET_REPO: ${{ inputs.target_repository }}
