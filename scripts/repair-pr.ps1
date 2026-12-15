@@ -73,6 +73,36 @@ function Bind-Run($attempt){
   if($LASTEXITCODE -ne 0){throw 'Run binding failed; journal retained'}
   $attempt.bound=$true;Save-State
 }
+function Complete-Publication($attempt,$pr){
+  if($attempt.phase -ne 'publishing' -or $attempt.headSha -ne $state.currentHead -or
+     $attempt.newHead -notmatch '^[a-f0-9]{40}$'){throw 'Invalid publication intent'}
+  $ref='refs/heads/'+$Branch
+  $lines=@(git -C $root ls-remote --exit-code origin $ref)
+  if($LASTEXITCODE -ne 0 -or $lines.Count -ne 1 -or $lines[0] -notmatch ('^([a-f0-9]{40})\s+'+[regex]::Escape($ref)+'$')){throw 'Remote branch evidence unavailable'}
+  $remoteHead=$Matches[1]
+  $parents=@();$paths=@();$regular=$false
+  if($remoteHead -eq $attempt.newHead -and $pr.headRefOid -eq $attempt.newHead){
+    git -C $root fetch origin $ref | Out-Null
+    if($LASTEXITCODE -ne 0 -or (git -C $root rev-parse FETCH_HEAD).Trim() -ne $attempt.newHead){throw 'Branch changed during reconciliation'}
+    $line=(git -C $root rev-list --parents -n 1 $attempt.newHead).Trim()
+    if($LASTEXITCODE -ne 0){throw 'Repair commit unavailable'}
+    $parts=$line -split ' '
+    if($parts[0] -ne $attempt.newHead){throw 'Commit evidence mismatch'}
+    $parents=@($parts|Select-Object -Skip 1)
+    $paths=@(git -C $root diff --name-only $attempt.headSha $attempt.newHead --)
+    if($LASTEXITCODE -ne 0){throw 'Repair path evidence unavailable'}
+    $raw=@(git -C $root diff --raw --no-abbrev $attempt.headSha $attempt.newHead --)
+    if($LASTEXITCODE -ne 0){throw 'Repair mode evidence unavailable'}
+    $regular=$raw.Count -eq 1 -and $raw[0] -match ('^:100644 100644 [a-f0-9]{40} [a-f0-9]{40} M\s+'+[regex]::Escape($AllowedPath)+'$')
+  }
+  $inputJson=@{scope=(Get-Scope);attempt=$attempt;pr=$pr;remoteHead=$remoteHead;parents=$parents;changedPaths=$paths;regularFileEdit=$regular}|ConvertTo-Json -Depth 40 -Compress
+  $verified=$inputJson|node (Join-Path $root 'src/pr-repair.mjs') reconcile|ConvertFrom-Json
+  if($LASTEXITCODE -ne 0){throw 'Publication reconciliation rejected'}
+  if($verified.state -eq 'waiting'){return 'waiting'}
+  if($verified.state -ne 'published' -or $verified.headSha -ne $attempt.newHead){throw 'Unexpected publication state'}
+  $attempt.phase='published';$state.currentHead=$attempt.newHead;Save-State
+  return 'published'
+}
 function Apply-Repair($attempt,$run){
   # Apply only to a temporary index: never check out or execute model-generated code.
   $folder=Join-Path $env:TEMP ('oc-repair-'+[guid]::NewGuid().ToString('N'))
@@ -120,9 +150,9 @@ function Apply-Repair($attempt,$run){
     $attempt.phase='publishing';$attempt.newHead=$commit;Save-State
     git -C $root -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c ('core.hooksPath='+$hooks) push ('--force-with-lease=refs/heads/'+$Branch+':'+$state.currentHead) origin ($commit+':refs/heads/'+$Branch)
     if($LASTEXITCODE -ne 0){throw 'Repair push failed; reconcile journal'}
-    if((Get-PR).headRefOid -ne $commit){throw 'Pushed head not yet confirmed; reconcile journal'}
-    $attempt.phase='published';$state.currentHead=$commit;Save-State
-    Write-Output ('REPAIR_PUSHED_SAME_PR '+$Number+' '+$commit)
+    $publication=Complete-Publication $attempt (Get-PR)
+    if($publication -eq 'published'){Write-Output ('REPAIR_PUSHED_SAME_PR '+$Number+' '+$commit)}
+    else{Write-Output ('REPAIR_PUBLICATION_PENDING '+$Number+' '+$commit)}
   }finally{
     $env:GIT_INDEX_FILE=$oldIndex
     Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
@@ -152,9 +182,15 @@ try{
   if($LASTEXITCODE -ne 0 -or (git -C $root rev-parse HEAD).Trim() -ne (git -C $root rev-parse origin/main).Trim()){throw 'Controller must be synchronized to main'}
   for($poll=0;$poll -lt $MaxPolls;$poll++){
     $pr=Get-PR
-    if($pr.headRefOid -ne $state.currentHead -or $pr.headRefName -ne $Branch -or $pr.state -ne 'OPEN' -or $pr.isDraft -or $pr.isCrossRepository -ne $false -or $pr.headRepository.nameWithOwner -ne $repo -or $pr.author.login -ne 'parsfilo' -or $pr.baseRefName -ne 'main'){throw 'PR changed; no automatic mutation'}
     $pending=@($state.attempts|Where-Object {$_.phase -in @('intent','running','publishing')})
     if($pending.Count -gt 1){throw 'Multiple pending attempts'}
+    if($pending.Count -eq 1 -and $pending[0].phase -eq 'publishing'){
+      $publication=Complete-Publication $pending[0] $pr
+      if($publication -eq 'published'){Write-Output ('REPAIR_PUBLICATION_RECONCILED '+$Number+' '+$state.currentHead)}
+      else{Write-Output ('REPAIR_PUBLICATION_PENDING '+$Number);Start-Sleep -Seconds $PollSeconds}
+      continue
+    }
+    if($pr.headRefOid -ne $state.currentHead -or $pr.headRefName -ne $Branch -or $pr.state -ne 'OPEN' -or $pr.isDraft -or $pr.isCrossRepository -ne $false -or $pr.headRepository.nameWithOwner -ne $repo -or $pr.author.login -ne 'parsfilo' -or $pr.baseRefName -ne 'main'){throw 'PR changed; no automatic mutation'}
     if($pending.Count){
       $attempt=$pending[0]
       if($attempt.phase -ne 'running' -or $attempt.runId -notmatch '^[1-9][0-9]{0,15}$' -or $attempt.headSha -ne $state.currentHead){throw 'Ambiguous dispatch or push; reconcile journal manually'}

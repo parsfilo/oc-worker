@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {planRepair,verifyRepairReceipt} from '../src/pr-repair.mjs';
+import {planRepair,verifyRepairReceipt,reconcilePublication} from '../src/pr-repair.mjs';
 const h='a'.repeat(40),scope={repository:'parsfilo/oc-worker',number:6,headSha:h,branch:'worker/pilot',allowedPath:'test/ci-receipt.test.mjs'};
 const check={__typename:'CheckRun',name:'test',workflowName:'Worker checks',status:'COMPLETED',conclusion:'FAILURE',detailsUrl:'https://github.com/parsfilo/oc-worker/actions/runs/123/job/456'};
 const pr={number:6,url:'https://github.com/parsfilo/oc-worker/pull/6',state:'OPEN',isDraft:false,headRefOid:h,headRefName:scope.branch,baseRefName:'main',headRepository:{nameWithOwner:scope.repository},headRepositoryOwner:{login:'parsfilo'},author:{login:'parsfilo'},isCrossRepository:false,mergeStateStatus:'UNSTABLE',reviewDecision:'',statusCheckRollup:[check],comments:[]};
@@ -40,4 +40,27 @@ test('only successful exact scoped repair candidates advance',()=>{
  const input={scope,plan,run,receipt,candidate,changedPaths:[scope.allowedPath],parentSha:h};
  assert.equal(verifyRepairReceipt(input).state,'candidate_verified');
  for(const patch of [{changedPaths:['src/remote-run.mjs']},{parentSha:'b'.repeat(40)},{receipt:{...receipt,modelOutcome:'provider_limit'}},{run:{...run,conclusion:'failure'}}])assert.throws(()=>verifyRepairReceipt({...input,...patch}));
+});
+
+const next='b'.repeat(40), publication={
+ scope,attempt:{phase:'publishing',headSha:h,newHead:next,runId:'123',bound:true,plan:planRepair(pr,scope,evidence)},
+ pr:{...pr,headRefOid:next},remoteHead:next,parents:[h],changedPaths:[scope.allowedPath],regularFileEdit:true
+};
+test('reconciles verified accepted push without a second dispatch',()=>{
+ assert.deepEqual(reconcilePublication(publication),{state:'published',headSha:next});
+});
+test('both GitHub views must confirm exact new head before publication',()=>{
+ for(const patch of [{pr},{remoteHead:h},{pr,remoteHead:h}]){
+  assert.equal(reconcilePublication({...publication,...patch}).state,'waiting');
+ }
+});
+test('reconciliation refuses concurrent head, wrong PR or unverified intent',()=>{
+ for(const patch of [{remoteHead:'c'.repeat(40)},{pr:{...pr,headRefOid:'c'.repeat(40)}},{pr:{...publication.pr,number:7}},{pr:{...publication.pr,isDraft:true}},{pr:{...publication.pr,state:'CLOSED'}},{attempt:{...publication.attempt,phase:'running'}},{attempt:{...publication.attempt,bound:false}},{attempt:{...publication.attempt,newHead:h}}]){
+  assert.throws(()=>reconcilePublication({...publication,...patch}));
+ }
+});
+test('reconciliation refuses merge commit, wrong parent, other paths and mode changes',()=>{
+ for(const patch of [{parents:[h,next]},{parents:[next]},{changedPaths:[scope.allowedPath,'test/other.test.mjs']},{changedPaths:[]},{regularFileEdit:false}]){
+  assert.throws(()=>reconcilePublication({...publication,...patch}));
+ }
 });

@@ -70,10 +70,27 @@ export function verifyRepairReceipt({scope,plan,run,receipt,candidate,changedPat
     candidate.sha!==scope.headSha||candidate.repository!==REPOSITORY)throw new Error('Repair candidate not accepted');
  return {state:'candidate_verified',headSha:scope.headSha,branch:scope.branch,allowedPath:scope.allowedPath};
 }
+export function reconcilePublication({scope,attempt,pr,remoteHead,parents,changedPaths,regularFileEdit}){
+ if(!attempt||attempt.phase!=='publishing'||attempt.headSha!==scope?.headSha||
+    !sha(attempt.newHead)||attempt.newHead===scope.headSha||!/^\d{1,16}$/.test(attempt.runId??'')||
+    attempt.bound!==true||attempt.plan?.headSha!==scope.headSha||attempt.plan?.number!==scope.number||
+    attempt.plan?.repository!==REPOSITORY||attempt.plan?.branch!==scope.branch||attempt.plan?.state!=='dispatch')
+   throw new Error('Invalid publication intent');
+ checkScope(pr,{...scope,headSha:pr?.headRefOid});
+ if(pr.state!=='OPEN'||pr.isDraft)throw new Error('PR no longer available');
+ if(![scope.headSha,attempt.newHead].includes(pr.headRefOid)||![scope.headSha,attempt.newHead].includes(remoteHead))
+   throw new Error('Concurrent head change; publication requires review');
+ if(pr.headRefOid!==attempt.newHead||remoteHead!==attempt.newHead)
+   return {state:'waiting',reason:'publication_not_yet_confirmed'};
+ if(!Array.isArray(parents)||parents.length!==1||parents[0]!==scope.headSha||
+    !Array.isArray(changedPaths)||changedPaths.length!==1||changedPaths[0]!==scope.allowedPath||regularFileEdit!==true)
+   throw new Error('Published commit does not match repair scope');
+ return {state:'published',headSha:attempt.newHead};
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{
   const input=JSON.parse(readFileSync(0,'utf8'));
-  const result=process.argv[2]==='verify'?verifyRepairReceipt(input):planRepair(input.pr,input.scope,input.evidence);
+  const result=process.argv[2]==='verify'?verifyRepairReceipt(input):process.argv[2]==='reconcile'?reconcilePublication(input):planRepair(input.pr,input.scope,input.evidence);
   console.log(JSON.stringify(result));
  }catch(error){console.error(error.message);process.exitCode=1;}
 }
