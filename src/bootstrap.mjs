@@ -14,7 +14,7 @@ export const toolSpecs = Object.freeze({
 });
 export const mcpSpecs=Object.freeze({
   'chrome-devtools':{install:['npm','install','--global','chrome-devtools-mcp@1.16.0'],
-    config:{type:'local',command:['chrome-devtools-mcp','--headless']}}
+    config:{type:'local',codemode:false,command:['chrome-devtools-mcp','--headless']}}
 });
 export function buildPlan(name) {
   const profile=validateProfile(getProfile(name));

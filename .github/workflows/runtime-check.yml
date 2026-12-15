@@ -22,6 +22,6 @@ jobs:
           set -euo pipefail
           version="$(node -p "require('./runtime/profiles.json').openCodeVersion")"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          npm install --global "@opencode/cli@$version"
+          npm install --global --strict-allow-scripts --allow-scripts=@opencode/cli "@opencode/cli@$version"
           opencode --version
           opencode run --help

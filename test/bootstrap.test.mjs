@@ -24,7 +24,7 @@ test('UI config enables only its registered MCP',()=>{
    assert.deepEqual(result.mcpConfigured,['chrome-devtools']);
    const cfg=JSON.parse(readFileSync(join(home,'.config','opencode','opencode.json'),'utf8'));
    assert.deepEqual(Object.keys(cfg.mcp.servers),['chrome-devtools']);
-   assert.equal(cfg.mcp.servers['chrome-devtools'].type,'local');
+   assert.equal(cfg.mcp.servers['chrome-devtools'].type,'local');assert.equal(cfg.mcp.servers['chrome-devtools'].codemode,false);
    assert.equal(cfg.mcp.servers['chrome-devtools'].disabled,undefined);
  }finally{rmSync(home,{recursive:true,force:true});}
 });

@@ -80,7 +80,7 @@ jobs:
           set -euo pipefail
           version="$(node -p "require('./runtime/profiles.json').openCodeVersion")"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          npm install --global "@opencode/cli@$version"
+          npm install --global --strict-allow-scripts --allow-scripts=@opencode/cli "@opencode/cli@$version"
           opencode --version
       - name: Resolve ephemeral runner HOME
         id: runtime
@@ -110,6 +110,7 @@ jobs:
           node src/profile-verify.mjs "$OC_PROFILE" | tee output/profile-check.json
       - name: Execute public pilot
         env:
+          OC_LIVE_NOTICES: 'true'
           OC_MODE: ${{ inputs.mode }}
           OC_PROFILE: ${{ inputs.profile }}
           OC_TARGET_REPO: ${{ inputs.target_repository }}
