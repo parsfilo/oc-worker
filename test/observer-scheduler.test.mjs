@@ -14,3 +14,9 @@ test('observer only watches existing worker dispatches',()=>{
  assert.match(script,/scripts\/observe-worker\.ps1/);
  assert.doesNotMatch(script,/gh workflow run|MULTICA_TOKEN|DOPPLER_TOKEN/);
 });
+test('live deltas take precedence over workflow status comments',()=>{
+ const observer=readFileSync(new URL('../scripts/observe-worker.ps1',import.meta.url),'utf8');
+ assert.ok(observer.indexOf('try{Observe-LiveProgress $run}')<observer.indexOf('$stepCount=0'));
+ assert.match(observer,/\^Live progress \[0-9\]\+\$/);
+ assert.match(observer,/\.EndsWith\(\$runUrl\)/);
+});

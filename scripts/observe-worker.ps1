@@ -71,10 +71,11 @@ function Observe-LiveProgress($run){
 for($i=0;$i -lt $MaxPolls;$i++){
   $run=gh run view $RunId -R $repo --json 'databaseId,workflowName,event,headSha,status,conclusion,jobs,url,attempt' | ConvertFrom-Json
   if($LASTEXITCODE -ne 0 -or [string]$run.databaseId -ne $RunId -or $run.workflowName -ne 'Remote worker' -or $run.event -ne 'workflow_dispatch' -or $run.headSha -ne $expectedSha -or $run.url -ne $runUrl){throw 'Untrusted run'}
+  try{Observe-LiveProgress $run}catch{Write-Warning ('Progress observation failed: '+$_.Exception.GetType().Name)}
   $stepCount=0
   foreach($job in @($run.jobs)){
     foreach($step in @($job.steps)){
-      if($step.status -eq 'pending' -or !$step.name -or $step.number -lt 1){continue}
+      if($step.status -eq 'pending' -or !$step.name -or $step.number -lt 1 -or $step.name -match '^Live progress [0-9]+$'){continue}
       $stepCount++
       if($stepCount -gt 35){throw 'Unexpected step count'}
       $key='step-'+$job.databaseId+'-'+$step.number+'-'+$step.status
@@ -85,7 +86,6 @@ for($i=0;$i -lt $MaxPolls;$i++){
       Publish $key $phase
     }
   }
-  try{Observe-LiveProgress $run}catch{Write-Warning ('Progress observation failed: '+$_.Exception.GetType().Name)}
   if($run.status -eq 'completed'){
     Publish 'terminal' ('status=completed conclusion='+$run.conclusion+' | '+$runUrl)
     $traceDir=Join-Path $env:TEMP ('worker-trace-'+$RunId+'-'+[guid]::NewGuid().ToString('N'))
