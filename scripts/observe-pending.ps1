@@ -10,6 +10,15 @@ if($WorkspaceId -notmatch '^[a-f0-9-]{36}$' -or $ProjectId -notmatch '^[a-f0-9-]
 $mutex=[Threading.Mutex]::new($false,'Local\ParsfiloWorkerMulticaObservation')
 if(!$mutex.WaitOne(0)){Write-Output 'OBSERVER_ALREADY_RUNNING';$mutex.Dispose();exit 0}
 try{
+  # The trusted repair queue is opt-in and stored outside the tracked checkout.
+  # Run one bounded tick in a child so its exit code cannot terminate observation.
+  $repairError=$false
+  if(Test-Path -LiteralPath (Join-Path $root 'scripts/repair-queue.ps1')){
+    $psExe=Join-Path $PSHOME 'powershell.exe'
+    if(!(Test-Path -LiteralPath $psExe)){$psExe=(Get-Process -Id $PID).Path}
+    & $psExe -NoProfile -NonInteractive -File (Join-Path $root 'scripts/repair-queue.ps1') -Operation tick -WorkspaceId $WorkspaceId -ProjectId $ProjectId
+    if($LASTEXITCODE -ne 0){$repairError=$true;Write-Warning 'Repair queue tick failed; observation continues'}
+  }
   $offset=0
   $issues=@()
   for($page=0;$page -lt 3;$page++){
@@ -53,5 +62,5 @@ try{
     }
   }
   Write-Output ('OBSERVER_SCANNED='+$issues.Count+' OBSERVED='+$observed+' ERRORS='+$failures)
-  if($failures){exit 1}
+  if($failures -or $repairError){exit 1}
 }finally{$mutex.ReleaseMutex();$mutex.Dispose()}

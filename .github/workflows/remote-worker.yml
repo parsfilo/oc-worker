@@ -1,4 +1,5 @@
 name: Remote worker
+run-name: ${{ inputs.dispatch_key != '' && format('Remote worker {0}', inputs.dispatch_key) || 'Remote worker' }}
 on:
   workflow_dispatch:
     inputs:
@@ -42,6 +43,11 @@ on:
         description: Public task instructions (never include secrets)
         type: string
         required: false
+      dispatch_key:
+        description: Optional opaque repair correlation key (not a credential)
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -65,7 +71,12 @@ jobs:
           OC_TARGET_SHA: ${{ inputs.target_sha }}
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}
-        run: node src/remote-run.mjs validate
+          OC_DISPATCH_KEY: ${{ inputs.dispatch_key }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -z "$OC_DISPATCH_KEY" || "$OC_DISPATCH_KEY" =~ ^repair-[a-f0-9]{32}$ ]]
+          node src/remote-run.mjs validate
       - name: Checkout target
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

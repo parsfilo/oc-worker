@@ -1,0 +1,87 @@
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+const repo='parsfilo/oc-worker';
+const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
+const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
+const issue=x=>typeof x==='string'&&/^[A-Z][A-Z0-9]+-[1-9][0-9]*$/.test(x);
+const timestamp=x=>typeof x==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?Z$/.test(x)&&Number.isFinite(Date.parse(x));
+const states=new Set(['queued','ready','blocked','expired','closed']);
+const phases=new Set(['intent','running','publishing','published','stopped']);
+const pending=new Set(['intent','running','publishing']);
+const allowedPath=x=>typeof x==='string'&&x.length<=120&&(x==='src/worker.mjs'||/^test\/[A-Za-z0-9_-]+\.test\.mjs$/.test(x));
+export function validateQueue(queue,workspace,project){
+ if(!uuid(workspace)||!uuid(project)||queue?.version!==1||queue.repository!==repo||
+    queue.workspace!==workspace||queue.project!==project||!Array.isArray(queue.entries)||queue.entries.length>20)
+   throw new Error('Invalid repair queue envelope');
+ const numbers=new Set(),issues=new Set();
+ for(const e of queue.entries){
+   if(!e||!Number.isSafeInteger(e.number)||e.number<1||!sha(e.expectedHead)||
+      !/^(?:worker|repair)\/[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/.test(e.branch??'')||
+      !allowedPath(e.allowedPath)||!issue(e.issue)||!uuid(e.issueUuid)||!states.has(e.state)||
+      e.model!=='opencode/deepseek-v4.1-flash-free'||!timestamp(e.createdAt)||!timestamp(e.expiresAt)||
+      Date.parse(e.expiresAt)<=Date.parse(e.createdAt)||Date.parse(e.expiresAt)-Date.parse(e.createdAt)>24*60*60*1000||
+      numbers.has(e.number)||issues.has(e.issueUuid))throw new Error('Invalid or duplicate queue entry');
+   numbers.add(e.number);issues.add(e.issueUuid);
+ }
+ if(queue.entries.filter(e=>e.state==='queued').length>4)throw new Error('Repair queue capacity exceeded');
+ return queue;
+}
+export function selectRepair({queue,workspace,project,journals=[],now}){
+ validateQueue(queue,workspace,project);
+ if(!timestamp(now)||!Array.isArray(journals)||journals.length>100)throw new Error('Invalid repair scheduling evidence');
+ const seen=new Set(),active=[];
+ for(const j of journals){
+   if(j?.version!==1||j.repository!==repo||!Number.isSafeInteger(j.number)||j.number<1||
+      !sha(j.initialHead)||!sha(j.currentHead)||!Array.isArray(j.attempts)||j.attempts.length>2||seen.has(j.number)||
+      j.attempts.some(a=>!sha(a?.headSha)||!phases.has(a.phase))||
+      new Set(j.attempts.map(a=>a.headSha)).size!==j.attempts.length)throw new Error('Invalid repair journal');
+   seen.add(j.number);
+   const live=j.attempts.filter(a=>pending.has(a.phase));
+   if(live.length>1)throw new Error('Multiple pending attempts');
+   if(live.length)active.push(j);
+ }
+ const available=queue.entries.filter(e=>e.state==='queued');
+ if(active.length>1)return {state:'waiting',reason:'repair_capacity_occupied'};
+ if(active.length){
+   const j=active[0],e=available.find(x=>x.number===j.number);
+   if(!e)return {state:'waiting',reason:'unregistered_pending_repair'};
+   if(e.expectedHead!==j.initialHead||e.branch!==j.branch||e.allowedPath!==j.allowedPath||
+      e.issue!==j.issue||e.model!==j.model||workspace!==j.workspace||project!==j.project)throw new Error('Pending repair scope mismatch');
+   if(Date.parse(e.expiresAt)<=Date.parse(now))return {state:'expired',number:e.number,reason:'pending_repair_expired'};
+   return {state:'selected',number:e.number,reason:'resume_pending_repair'};
+ }
+ const expired=available.find(e=>Date.parse(e.expiresAt)<=Date.parse(now));
+ if(expired)return {state:'expired',number:expired.number,reason:'authorization_expired'};
+ const next=available.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.number-b.number)[0];
+ return next?{state:'selected',number:next.number,reason:'next_authorized_repair'}:{state:'idle',reason:'no_authorized_repair'};
+}
+export function recoverDispatch({attempt,response,now}){
+ if(attempt?.phase!=='intent'||!sha(attempt.workflowSha)||!sha(attempt.headSha)||
+    typeof attempt.dispatchKey!=='string'||!/^repair-[a-f0-9]{32}$/.test(attempt.dispatchKey)||
+    !timestamp(attempt.dispatchedAt)||!timestamp(now)||Date.parse(now)<Date.parse(attempt.dispatchedAt))
+   throw new Error('Invalid dispatch intent');
+ if(!Number.isSafeInteger(response?.total_count)||response.total_count<0||response.total_count>100||
+    !Array.isArray(response.workflow_runs)||response.workflow_runs.length!==response.total_count)
+   throw new Error('Incomplete workflow evidence');
+ const title='Remote worker '+attempt.dispatchKey;
+ const matches=response.workflow_runs.filter(r=>r?.display_title===title);
+ if(matches.length>1)throw new Error('Ambiguous dispatch identity');
+ if(!matches.length)return Date.parse(now)-Date.parse(attempt.dispatchedAt)>10*60*1000?
+   {state:'blocked',reason:'dispatch_not_confirmed'}:{state:'waiting',reason:'dispatch_not_visible'};
+ const r=matches[0],id=String(r.id);
+ if(!/^[1-9][0-9]{0,15}$/.test(id)||r.actor!=='parsfilo'||r.triggering_actor!=='parsfilo'||
+    r.repository!==repo||r.path!=='.github/workflows/remote-worker.yml'||r.head_sha!==attempt.workflowSha||
+    r.head_branch!=='main'||r.event!=='workflow_dispatch'||r.run_attempt!==1||
+    r.html_url!=='https://github.com/'+repo+'/actions/runs/'+id||!timestamp(r.created_at)||
+    Date.parse(r.created_at)<Date.parse(attempt.dispatchedAt)-120000||Date.parse(r.created_at)>Date.parse(now)+120000)
+   throw new Error('Dispatch identity mismatch');
+ return {state:'recovered',runId:id};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+ try{
+  const input=JSON.parse(readFileSync(0,'utf8'));
+  const result=process.argv[2]==='recover'?recoverDispatch(input):process.argv[2]==='validate'?validateQueue(input.queue,input.workspace,input.project):selectRepair(input);
+  console.log(JSON.stringify(result));
+ }catch(error){console.error(error.message);process.exitCode=1;}
+}

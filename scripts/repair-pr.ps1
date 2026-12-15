@@ -71,7 +71,27 @@ function Get-Plan([switch]$BeforePublish){
   $raw|ConvertFrom-Json
 }
 function Get-Run([string]$id){
-  Invoke-Json 'gh' @('run','view',$id,'-R',$repo,'--json','databaseId,workflowName,event,headSha,status,conclusion,url,jobs,attempt')
+  Invoke-Json 'gh' @('run','view',$id,'-R',$repo,'--json','databaseId,displayTitle,workflowName,event,headSha,status,conclusion,url,jobs,attempt')
+}
+function Get-VerifiedRun($attempt){
+  $run=Get-Run $attempt.runId
+  if([string]$run.databaseId -ne $attempt.runId -or $run.headSha -ne $attempt.workflowSha -or $run.workflowName -ne 'Remote worker' -or
+     $run.event -ne 'workflow_dispatch' -or $run.attempt -ne 1 -or $run.url -ne ('https://github.com/'+$repo+'/actions/runs/'+$attempt.runId)){throw 'Repair run identity mismatch'}
+  if($attempt.dispatchKey -and $run.displayTitle -ne ('Remote worker '+$attempt.dispatchKey)){throw 'Dispatch correlation mismatch'}
+  return $run
+}
+function Resolve-Dispatch($attempt){
+  if($attempt.dispatchKey -notmatch '^repair-[a-f0-9]{32}$' -or $attempt.dispatchedAt -notmatch '^\d{4}-\d\d-\d\dT'){return 'blocked'}
+  $endpoint='repos/'+$repo+'/actions/workflows/remote-worker.yml/runs?actor=parsfilo&event=workflow_dispatch&branch=main&head_sha='+$attempt.workflowSha+'&per_page=100'
+  $runs=Invoke-Json 'gh' @('api',$endpoint,'--jq','{total_count,workflow_runs:[.workflow_runs[]|{id,display_title,actor:.actor.login,triggering_actor:.triggering_actor.login,path,head_sha,head_branch,run_attempt,repository:.repository.full_name,created_at,event,html_url}]}')
+  $inputJson=@{attempt=$attempt;response=$runs;now=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')}|ConvertTo-Json -Depth 35 -Compress
+  $result=$inputJson|node (Join-Path $root 'src/repair-queue.mjs') recover|ConvertFrom-Json
+  if($LASTEXITCODE -ne 0){throw 'Dispatch recovery rejected'}
+  if($result.state -eq 'recovered'){
+    $attempt.runId=$result.runId;$attempt.phase='running';Save-State
+    Write-Host ('REPAIR_DISPATCH_RECOVERED '+$Number+' '+$attempt.runId)
+  }
+  return [string]$result.state
 }
 function Bind-Run($attempt){
   if($attempt.bound){return}
@@ -196,45 +216,53 @@ try{
     if($pending.Count -eq 1 -and $pending[0].phase -eq 'publishing'){
       $publication=Complete-Publication $pending[0] $pr
       if($publication -eq 'published'){Write-Output ('REPAIR_PUBLICATION_RECONCILED '+$Number+' '+$state.currentHead)}
-      else{Write-Output ('REPAIR_PUBLICATION_PENDING '+$Number);Start-Sleep -Seconds $PollSeconds}
+      else{Write-Output ('REPAIR_PUBLICATION_PENDING '+$Number);if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds}}
       continue
     }
     if($pr.headRefOid -ne $state.currentHead -or $pr.headRefName -ne $Branch -or $pr.state -ne 'OPEN' -or $pr.isDraft -or $pr.isCrossRepository -ne $false -or $pr.headRepository.nameWithOwner -ne $repo -or $pr.author.login -ne 'parsfilo' -or $pr.baseRefName -ne 'main'){throw 'PR changed; no automatic mutation'}
     if($pending.Count){
       $attempt=$pending[0]
-      if($attempt.phase -ne 'running' -or $attempt.runId -notmatch '^[1-9][0-9]{0,15}$' -or $attempt.headSha -ne $state.currentHead){throw 'Ambiguous dispatch or push; reconcile journal manually'}
-      $run=Get-Run $attempt.runId
-      if([string]$run.databaseId -ne $attempt.runId -or $run.headSha -ne $attempt.workflowSha -or $run.workflowName -ne 'Remote worker' -or
-         $run.event -ne 'workflow_dispatch' -or $run.attempt -ne 1 -or $run.url -ne ('https://github.com/'+$repo+'/actions/runs/'+$attempt.runId)){throw 'Repair run identity mismatch'}
+      if($attempt.headSha -ne $state.currentHead){throw 'Pending head mismatch'}
+      if($attempt.phase -eq 'intent'){
+        $resolution=Resolve-Dispatch $attempt
+        if($resolution -eq 'blocked'){Write-Output 'REPAIR_BLOCKED_DISPATCH_UNCONFIRMED';exit 20}
+        if($resolution -eq 'waiting'){Write-Output 'REPAIR_DISPATCH_PENDING';if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds};continue}
+        if($resolution -ne 'recovered'){throw 'Invalid dispatch recovery state'}
+      }
+      if($attempt.phase -ne 'running' -or $attempt.runId -notmatch '^[1-9][0-9]{0,15}$'){throw 'Invalid pending repair'}
+      $run=Get-VerifiedRun $attempt
       Bind-Run $attempt
-      if($run.status -ne 'completed'){Start-Sleep -Seconds $PollSeconds;continue}
+      if($run.status -ne 'completed'){if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds};continue}
       if($run.conclusion -ne 'success'){
-        $attempt.phase='stopped';Save-State;Write-Output 'REPAIR_STOPPED_WORKER_FAILURE';exit 2
+        $attempt.phase='stopped';Save-State;Write-Output 'REPAIR_STOPPED_WORKER_FAILURE';exit 21
       }
       Apply-Repair $attempt $run
-      Start-Sleep -Seconds $PollSeconds;continue
+      if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds};continue
     }
     $plan=Get-Plan
     if($plan.state -eq 'ready'){Write-Output ('PR_READY_FOR_INDEPENDENT_REVIEW '+$Number+' '+$state.currentHead);exit 0}
-    if($plan.state -eq 'waiting'){Start-Sleep -Seconds $PollSeconds;continue}
-    if($plan.state -ne 'dispatch'){Write-Output ('REPAIR_BLOCKED '+$plan.reason);exit 2}
+    if($plan.state -eq 'waiting'){if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds};continue}
+    if($plan.state -ne 'dispatch'){Write-Output ('REPAIR_BLOCKED '+$plan.reason);exit 20}
     git -C $root fetch origin main | Out-Null
     if($LASTEXITCODE -ne 0){throw 'Workflow revision unavailable'}
     $workflowSha=(git -C $root rev-parse origin/main).Trim()
     if($workflowSha -ne (git -C $root rev-parse HEAD).Trim()){throw 'Controller must be synchronized to main'}
     if((Get-PR).headRefOid -ne $state.currentHead){throw 'Head drift before dispatch'}
-    $attempt=[pscustomobject]@{headSha=$state.currentHead;phase='intent';workflowSha=$workflowSha;runId='';newHead='';bound=$false;plan=$plan}
+    $attempt=[pscustomobject]@{headSha=$state.currentHead;phase='intent';workflowSha=$workflowSha;runId='';newHead='';bound=$false;plan=$plan;dispatchKey=('repair-'+[guid]::NewGuid().ToString('N'));dispatchedAt=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')}
     $state.attempts=@($state.attempts)+@($attempt);Save-State
-    $output=gh workflow run remote-worker.yml -R $repo --ref main -f mode=task -f profile=developer -f ('target_repository='+$repo) -f ('target_sha='+$state.currentHead) -f ('model='+$Model) -f ('prompt='+$plan.prompt)
-    if($LASTEXITCODE -ne 0){throw 'Dispatch ambiguous; journal retained'}
+    $output=gh workflow run remote-worker.yml -R $repo --ref main -f mode=task -f profile=developer -f ('target_repository='+$repo) -f ('target_sha='+$state.currentHead) -f ('model='+$Model) -f ('prompt='+$plan.prompt) -f ('dispatch_key='+$attempt.dispatchKey)
+    $dispatchExit=$LASTEXITCODE
     $url=($output|Out-String).Trim()
-    if($url -notmatch '^https://github.com/parsfilo/oc-worker/actions/runs/([1-9][0-9]*)$'){throw 'Dispatch identity unavailable; journal retained'}
+    if($dispatchExit -ne 0 -or $url -notmatch '^https://github.com/parsfilo/oc-worker/actions/runs/([1-9][0-9]*)$'){
+      Write-Output 'REPAIR_DISPATCH_PENDING';if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds};continue
+    }
     $attempt.runId=$Matches[1];$attempt.phase='running';Save-State
+    $null=Get-VerifiedRun $attempt
     Bind-Run $attempt
     Write-Output ('REPAIR_DISPATCHED '+$Number+' '+$attempt.runId)
-    Start-Sleep -Seconds $PollSeconds
+    if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds}
   }
-  Write-Output 'REPAIR_POLL_BUDGET_EXHAUSTED_JOURNAL_RETAINED';exit 2
+  Write-Output 'REPAIR_POLL_BUDGET_EXHAUSTED_JOURNAL_RETAINED';exit 10
 }finally{
   $env:GH_TOKEN=$oldToken
   $env:GIT_TERMINAL_PROMPT=$oldPrompt
