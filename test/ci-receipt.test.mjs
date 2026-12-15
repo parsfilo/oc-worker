@@ -12,6 +12,4 @@ test('invalid input and unknown status are rejected',()=>{assert.throws(()=>veri
 test('CLI lookup uses argument array and verifies identity',()=>{const out=readReceipt(expected,(program,args,opts)=>{assert.equal(program,'gh');assert.deepEqual(args.slice(0,5),['run','view','123','-R','example/worker']);assert.equal(opts.timeout,20000);return {status:0,stdout:JSON.stringify(run)};});assert.equal(out.accepted,true);});
 test('failed CLI lookup is not accepted',()=>assert.throws(()=>readReceipt(expected,()=>({status:1,stdout:''})),/lookup failed/));
 
-// Synthetic acceptance fixture: deliberately mismatched expected diagnostic.
-// This branch is for the repair acceptance test, not publication.
-test('rejects empty expected workflow name',()=>assert.throws(()=>verifyReceipt(run,{...expected,workflowName:''}),/Run identity mismatch/));
+test('rejects empty expected workflow name',()=>assert.throws(()=>verifyReceipt(run,{...expected,workflowName:''}),/Invalid expected run identity/));
