@@ -25,3 +25,16 @@ jobs:
           npm install --global --strict-allow-scripts --allow-scripts=@opencode/cli "@opencode/cli@$version"
           opencode --version
           opencode run --help
+      - name: Create synthetic live progress snapshot
+        run: |
+          mkdir -p output
+          printf '%s\n' '{"version":1,"kind":"step_start","at":"2026-12-15T20:30:00.000Z"}' > output/events.jsonl
+      - name: Publish progress snapshot before completion
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-probe-${{ github.run_id }}
+          path: output/events.jsonl
+          retention-days: 1
+          if-no-files-found: error
+      - name: Keep probe active for external observation
+        run: sleep 45
