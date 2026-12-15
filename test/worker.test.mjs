@@ -20,3 +20,10 @@ test('rejects requests whose required fields are inherited',()=>{
   assert.throws(()=>validateRequest(request));
  }
 });
+
+test('rejects unexpected own request keys even when non-enumerable or symbols',()=>{
+ const hidden=Object.defineProperty({...valid},'unexpected',{value:true});
+ assert.throws(()=>validateRequest(hidden));
+ const symbol={...valid,[Symbol('unexpected')]:true};
+ assert.throws(()=>validateRequest(symbol));
+});
