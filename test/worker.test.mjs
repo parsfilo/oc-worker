@@ -9,3 +9,14 @@ test('rejects arbitrary commands',()=>assert.throws(()=>validateRequest({...vali
 test('rejects traversal and multiline ids',()=>{for(const id of ['../x','x\ny',''])assert.throws(()=>validateRequest({...valid,id}));});
 test('rejects unexpected credentials and routing fields',()=>{for(const key of ['token','command','repository'])assert.throws(()=>validateRequest({...valid,[key]:'example'}));});
 test('rejects malformed requests',()=>{for(const item of [null,[],0,'text'])assert.throws(()=>validateRequest(item));});
+
+test('rejects requests whose required fields are inherited',()=>{
+ const inherited=Object.create({version:1,id:'inherited',task:'smoke'});
+ assert.throws(()=>validateRequest(inherited));
+ for(const field of ['version','id','task']){
+  const value=valid[field];
+  const request=Object.assign(Object.create({[field]:value}),valid);
+  delete request[field];
+  assert.throws(()=>validateRequest(request));
+ }
+});
