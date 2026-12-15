@@ -84,3 +84,35 @@ test('MCP is checked against the isolated server instead of a shared service',()
  }});
  assert.ok(seen[0].includes('--standalone'));
 });
+
+test('skill evidence requires the actual ID, not a description or display name',()=>{
+ for(const s of ['{"data":[{"id":"other","description":"repo-assurance"}]}',
+   '{"data":[{"name":"repo-assurance"}]}','repo-assurance'])
+   assert.throws(()=>verifySkillOutput(s,['repo-assurance']));
+});
+test('MCP not connected is not a successful connection',()=>{
+ assert.throws(()=>verifyMcpOutput('chrome-devtools not connected',['chrome-devtools']),/not connected/);
+});
+test('cold registry polling reuses the same private server until actual readiness',()=>{
+ const seen=[];let mcp=0,skills=0;
+ const cwd=resolve('target');
+ const result=verifyProfile('ui',{home:'fake',cwd,serverUrl:'http://127.0.0.1:45678',
+  attempts:3,pause:()=>{},run:(_c,args)=>{
+   seen.push(args);
+   if(args[0]==='mcp')return {status:0,stdout:++mcp===1?'No MCP servers configured':'✓ chrome-devtools  connected'};
+   if(args.includes('skill.list'))return {status:0,stdout:JSON.stringify({data:++skills===1?[]:[{id:'product-acceptance'},{id:'web-design-guidelines'}]})};
+   return {status:0,stdout:JSON.stringify([{type:'document',path:join(cwd,'.opencode','opencode.json'),
+    info:{skills:['x'],instructions:['a','b'],mcp:{servers:{'chrome-devtools':{}}}}}])};
+  }});
+ assert.equal(result.runtimeRegistrationVerified,true);
+ assert.equal(mcp,2);assert.equal(skills,2);
+ assert.ok(seen.every(args=>args.includes('--server')&&args.includes('http://127.0.0.1:45678')&&!args.includes('--standalone')));
+});
+test('cold registry polling is bounded and fails closed',()=>{
+ let calls=0;
+ const result=verifyProfile('developer',{home:'fake',attempts:3,pause:()=>{},
+  run:(_c,args)=>{if(args.includes('skill.list'))calls++;return {status:0,stdout:'{"data":[]}'};}});
+ assert.equal(calls,3);
+ assert.equal(result.runtimeRegistrationVerified,false);
+ assert.ok(result.warnings.includes('skill_registry_unverified'));
+});
