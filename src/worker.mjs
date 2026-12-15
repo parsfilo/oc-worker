@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 const tasks = new Set(['smoke', 'validate']);
 export function validateRequest(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Expected request object');
+  if (['version','id','task'].some(k => !Object.hasOwn(input, k))) throw new TypeError('Missing required request field');
   if (Object.keys(input).some(k => !['version','id','task'].includes(k))) throw new TypeError('Unexpected request field');
   if (input.version !== 1) throw new TypeError('Unsupported version');
   if (typeof input.id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(input.id)) throw new TypeError('Invalid request id');
