@@ -38,3 +38,22 @@ test('smoke records sanitized telemetry and confirms actual model response',asyn
   assert.equal(captured.length,1);
  }finally{rmSync(home,{recursive:true,force:true});}
 });
+test('telemetry probe is bounded to the worker repo and never invokes a model',async()=>{
+ const home=mkdtempSync(join(tmpdir(),'oc-probe-'));
+ const events=[];const pauses=[];
+ const task={mode:'telemetry-probe',repository:'parsfilo/oc-worker',sha:'a'.repeat(40),profile:'developer'};
+ try{
+  assert.throws(()=>validateTask({...task,repository:'oaslananka/other'}));
+  assert.throws(()=>validateTask({...task,prompt:'not allowed'}));
+  assert.throws(()=>validateTask({...task,sha:''}));
+  const result=await runTask(task,{home,root:resolve('.'),target:resolve('.'),
+   run:(_command,args)=>{assert.deepEqual(args,['--version']);return {status:0,stdout:'opencode v2.5.1'};},
+   runModel:()=>{throw new Error('model not allowed');},
+   sinkFactory:()=>({onLine:line=>events.push(JSON.parse(line).type)}),
+   pause:async ms=>pauses.push(ms)});
+  assert.equal(result.status,'telemetry_probe_verified');
+  assert.equal(result.modelExecuted,false);
+  assert.deepEqual(events,['session_start','step_start','step_finish','session_end']);
+  assert.deepEqual(pauses,[22000,22000,22000]);
+ }finally{rmSync(home,{recursive:true,force:true});}
+});

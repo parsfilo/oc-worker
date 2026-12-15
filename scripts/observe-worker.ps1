@@ -22,10 +22,13 @@ if($LASTEXITCODE -ne 0){throw 'Unable to read issue timeline'}
 $runUrl='https://github.com/'+$repo+'/actions/runs/'+$RunId
 $link=@($comments | Where-Object {$_.content -like ('Worker dispatch: '+$runUrl+' |*')})
 if($link.Count -ne 1){throw 'Run must be bound to exactly one issue'}
-$expectedSha=($link[0].content -split ' \| ')[1]
+$dispatchParts=$link[0].content -split ' \| '
+if($dispatchParts.Count -ne 6){throw 'Invalid dispatch binding'}
+$expectedSha=$dispatchParts[1]
+$mode=$dispatchParts[2]
 if($expectedSha -notmatch '^[a-f0-9]{40}$'){throw 'Invalid dispatch SHA'}
 $seen=[System.Collections.Generic.HashSet[string]]::new()
-foreach($comment in $comments){if($comment.content -match '^\[worker telemetry\] ([a-zA-Z0-9.:_-]+) '){[void]$seen.Add($Matches[1])}}
+foreach($comment in $comments){if($comment.content.Trim().EndsWith($runUrl) -and $comment.content -match '^\[worker telemetry\] ([a-zA-Z0-9.:_-]+) '){[void]$seen.Add($Matches[1])}}
 function Publish([string]$key,[string]$body){
   if($seen.Contains($key)){return}
   $msg='[worker telemetry] '+$key+' '+$body
@@ -34,8 +37,39 @@ function Publish([string]$key,[string]$body){
   [void]$seen.Add($key)
   Write-Output $msg
 }
+function Observe-LiveProgress($run){
+  if($mode -notin @('task','smoke','telemetry-probe')){return}
+  $attempt=[int]$run.attempt
+  if($attempt -lt 1 -or $attempt -gt 1000){throw 'Invalid run attempt'}
+  $prefix='worker-progress-'+$RunId+'-'+$attempt+'-'
+  $pattern='^'+[regex]::Escape($prefix)+'([1-9]|1[0-2])$'
+  $response=gh api ('repos/'+$repo+'/actions/runs/'+$RunId+'/artifacts?per_page=100') 2>$null
+  if($LASTEXITCODE -ne 0){Write-Warning 'Progress listing unavailable';return}
+  try{$items=(($response | Out-String) | ConvertFrom-Json).artifacts}catch{Write-Warning 'Invalid progress listing';return}
+  $snapshots=@($items | Where-Object {$_.name -match $pattern -and $_.expired -eq $false -and $_.size_in_bytes -gt 0 -and $_.size_in_bytes -le 1048576} |
+    Sort-Object { [int]($_.name.Substring($prefix.Length)) })
+  if($snapshots.Count -gt 12){throw 'Unexpected progress artifact count'}
+  foreach($item in $snapshots){
+    $batch=[int]($item.name.Substring($prefix.Length))
+    $key='progress-'+$RunId+'-'+$attempt+'-'+$batch
+    if($seen.Contains($key)){continue}
+    $temp=Join-Path $env:TEMP ('worker-progress-'+[guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $temp | Out-Null
+    try{
+      gh run download $RunId -R $repo -n $item.name -D $temp 2>$null | Out-Null
+      if($LASTEXITCODE -ne 0){continue}
+      $summaryRaw=node (Join-Path $root 'src/live-progress.mjs') summary (Join-Path $temp 'snapshot.json') $RunId $attempt $expectedSha $batch 2>$null
+      if($LASTEXITCODE -ne 0){continue}
+      $summary=$summaryRaw | ConvertFrom-Json
+      $current=gh run view $RunId -R $repo --json status,attempt 2>$null | ConvertFrom-Json
+      if($LASTEXITCODE -ne 0 -or $current.attempt -ne $attempt){continue}
+      $phase=if($run.status -eq 'in_progress' -and $current.status -eq 'in_progress'){'in_progress'}else{'after_completion'}
+      Publish $key ('observed='+$phase+' | '+$summary.message+' | '+$runUrl)
+    }finally{Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue}
+  }
+}
 for($i=0;$i -lt $MaxPolls;$i++){
-  $run=gh run view $RunId -R $repo --json 'databaseId,workflowName,event,headSha,status,conclusion,jobs,url' | ConvertFrom-Json
+  $run=gh run view $RunId -R $repo --json 'databaseId,workflowName,event,headSha,status,conclusion,jobs,url,attempt' | ConvertFrom-Json
   if($LASTEXITCODE -ne 0 -or [string]$run.databaseId -ne $RunId -or $run.workflowName -ne 'Remote worker' -or $run.event -ne 'workflow_dispatch' -or $run.headSha -ne $expectedSha -or $run.url -ne $runUrl){throw 'Untrusted run'}
   $stepCount=0
   foreach($job in @($run.jobs)){
@@ -51,6 +85,7 @@ for($i=0;$i -lt $MaxPolls;$i++){
       Publish $key $phase
     }
   }
+  try{Observe-LiveProgress $run}catch{Write-Warning ('Progress observation failed: '+$_.Exception.GetType().Name)}
   if($run.status -eq 'completed'){
     Publish 'terminal' ('status=completed conclusion='+$run.conclusion+' | '+$runUrl)
     $traceDir=Join-Path $env:TEMP ('worker-trace-'+$RunId+'-'+[guid]::NewGuid().ToString('N'))

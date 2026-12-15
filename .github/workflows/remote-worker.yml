@@ -3,12 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'bootstrap, smoke, or task'
+        description: 'bootstrap, smoke, task, or telemetry-probe'
         type: choice
         options:
           - bootstrap
           - smoke
           - task
+          - telemetry-probe
         required: true
         default: bootstrap
       profile:
@@ -109,6 +110,7 @@ jobs:
           mkdir -p output
           node src/profile-verify.mjs "$OC_PROFILE" | tee output/profile-check.json
       - name: Execute public pilot
+        id: execute
         env:
           OC_MODE: ${{ inputs.mode }}
           OC_PROFILE: ${{ inputs.profile }}
@@ -117,7 +119,82 @@ jobs:
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}
           OC_WORKER_HOME: ${{ steps.runtime.outputs.home }}
-        run: node src/remote-run.mjs run
+        run: bash scripts/run-public-worker.sh start
+      - name: Live progress 1
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '1'
+      - name: Live progress 2
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '2'
+      - name: Live progress 3
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '3'
+      - name: Live progress 4
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '4'
+      - name: Live progress 5
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '5'
+      - name: Live progress 6
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '6'
+      - name: Live progress 7
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '7'
+      - name: Live progress 8
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '8'
+      - name: Live progress 9
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '9'
+      - name: Live progress 10
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '10'
+      - name: Live progress 11
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '11'
+      - name: Live progress 12
+        if: inputs.mode != 'bootstrap'
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '12'
+      - name: Await public pilot
+        if: always() && steps.execute.outcome == 'success'
+        run: bash scripts/run-public-worker.sh wait
       - name: Preserve result
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

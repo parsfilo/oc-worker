@@ -3,13 +3,14 @@ param(
   [Parameter(Mandatory=$true)][string]$WorkspaceId,
   [Parameter(Mandatory=$true)][string]$ProjectId,
   [Parameter(Mandatory=$true)][string]$IssueId,
-  [ValidateSet('bootstrap','smoke','task')][string]$Mode='bootstrap',
+  [ValidateSet('bootstrap','smoke','task','telemetry-probe')][string]$Mode='bootstrap',
   [ValidateSet('developer','review','qa','ui','ci','dependencies')][string]$Profile='developer',
   [string]$TargetRepository='parsfilo/oc-worker',
   [string]$TargetSha='',
   [string]$Model='auto',
   [string]$PublicPrompt='',
-  [string]$RunId=''
+  [string]$RunId='',
+  [switch]$Follow
 )
 $ErrorActionPreference='Stop'
 $repo='parsfilo/oc-worker'
@@ -75,6 +76,10 @@ if($Operation -eq 'dispatch'){
   multica issue comment add $IssueId --workspace-id $WorkspaceId --content $comment --idempotency-key ('worker-dispatch-'+$IssueId+'-'+$id) --output table | Out-Null
   if($LASTEXITCODE -ne 0){throw ('Dispatch succeeded but issue linking failed: '+$url)}
   Write-Output ('DISPATCHED '+$id+' '+$url)
+  if($Follow){
+    & (Join-Path $root 'scripts/observe-worker.ps1') -WorkspaceId $WorkspaceId -ProjectId $ProjectId -IssueId $IssueId -RunId $id -Follow
+    if(!$?){throw 'Live observation did not complete'}
+  }
   exit 0
 }
 if($RunId -notmatch '^[1-9][0-9]{0,15}$'){throw 'RunId required for completion'}
@@ -95,6 +100,10 @@ try{
   if($receipt.version -ne 1 -or $receipt.mode -ne $expectedMode -or $receipt.profile -ne $expectedProfile -or $receipt.repository -ne $expectedRepo -or ([string]$receipt.sha) -ne $expectedSha){throw 'Worker receipt identity mismatch'}
   if($expectedMode -eq 'bootstrap'){
     if($receipt.status -ne 'bootstrap_verified' -or $receipt.modelExecuted -ne $false){throw 'Bootstrap receipt rejected'}
+  }elseif($expectedMode -eq 'telemetry-probe'){
+    if($receipt.status -ne 'telemetry_probe_verified' -or $receipt.modelExecuted -ne $false -or $receipt.patchAvailable -ne $false){throw 'Telemetry probe receipt rejected'}
+    $live=@($comments | Where-Object {$_.content.Trim().EndsWith($run.url) -and $_.content -match ('^\[worker telemetry\] progress-'+$RunId+'-[0-9]+-[0-9]+ observed=in_progress \|')})
+    if(!$live.Count){throw 'No progress observation during active run'}
   }elseif($expectedMode -eq 'smoke'){
     if($receipt.status -ne 'succeeded' -or $receipt.modelExecuted -ne $true){throw 'Smoke receipt rejected'}
   }else{

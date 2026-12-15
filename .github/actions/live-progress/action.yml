@@ -1,0 +1,29 @@
+name: Worker progress snapshot
+description: Upload a bounded, sanitized progress delta
+inputs:
+  batch:
+    description: Snapshot index
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: capture
+      shell: bash
+      env:
+        OC_PROGRESS_BATCH: ${{ inputs.batch }}
+      run: node src/live-progress.mjs capture "$OC_PROGRESS_BATCH"
+    - if: steps.capture.outputs.ready == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: worker-progress-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.batch }}
+        path: ${{ runner.temp }}/oc-live-progress/snapshot.json
+        retention-days: 1
+        if-no-files-found: error
+    - if: steps.capture.outputs.ready == 'true'
+      shell: bash
+      env:
+        OC_PROGRESS_CURSOR: ${{ steps.capture.outputs.through }}
+      run: |
+        set -euo pipefail
+        [[ "$OC_PROGRESS_CURSOR" =~ ^[0-9]{1,4}$ ]]
+        printf '%s\n' "$OC_PROGRESS_CURSOR" > "$RUNNER_TEMP/oc-live-progress/cursor"

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
 import { getProfile,validateProfile } from './profiles.mjs';
 import { fetchCatalog,freeCatalog } from './catalog.mjs';
 import { createTelemetrySink, streamOpenCode } from './telemetry.mjs';
@@ -10,7 +11,7 @@ import { createTelemetrySink, streamOpenCode } from './telemetry.mjs';
 const allowedOwners = new Set(['oaslananka','parsfilo']);
 export function validateTask(raw) {
   const mode=raw.mode??'bootstrap';
-  if(!['bootstrap','smoke','task'].includes(mode)) throw new TypeError('Invalid run mode');
+  if(!['bootstrap','smoke','task','telemetry-probe'].includes(mode)) throw new TypeError('Invalid run mode');
   const profile=validateProfile(getProfile(raw.profile??'developer'));
   const repository=raw.repository??'parsfilo/oc-worker';
   const match=/^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)$/.exec(repository);
@@ -22,6 +23,7 @@ export function validateTask(raw) {
   if(mode==='task' && (!raw.sha || !prompt.trim() || profile.mode!=='edit'))
     throw new TypeError('Editing requires a public task, exact SHA and editing profile');
   if(mode==='smoke' && prompt) throw new TypeError('Smoke prompt is fixed');
+  if(mode==='telemetry-probe' && (prompt || repository!=='parsfilo/oc-worker' || !raw.sha || profile.name!=='developer')) throw new TypeError('Invalid telemetry probe scope');
   const model=raw.model??'auto';
   if(model!=='auto' && !/^opencode\/[a-z0-9][a-z0-9._-]*$/.test(model)) throw new TypeError('Invalid model ID');
   return {mode,profile:profile.name,repository,sha:raw.sha??'',prompt,model};
@@ -63,7 +65,7 @@ function exec(command,args,options={}) {
   return spawnSync(command,args,{encoding:'utf8',timeout:240000,maxBuffer:8*1024*1024,windowsHide:true,...options});
 }
 export async function runTask(task,{root=resolve('.'),target=resolve('target'),home=process.env.OC_WORKER_HOME,run=exec,
-  catalog=fetchCatalog, runModel=streamOpenCode, sinkFactory=createTelemetrySink}={}) {
+  catalog=fetchCatalog, runModel=streamOpenCode, sinkFactory=createTelemetrySink,pause=delay}={}) {
   const validated=validateTask(task);
   if(!home)throw new TypeError('Missing private worker home');
   const output=join(root,'output');
@@ -85,6 +87,18 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
     status:'bootstrap_verified',modelExecuted:false,patchAvailable:false,
     modelOutcome:null,patchSha256:null,validation:'not_run'};
   if(validated.mode==='bootstrap')return result;
+  if(validated.mode==='telemetry-probe'){
+    const sink=sinkFactory(output);
+    // Synthetic transport acceptance, never a model invocation.
+    sink.onLine(JSON.stringify({type:'session_start'}));
+    await pause(22000);
+    sink.onLine(JSON.stringify({type:'step_start'}));
+    await pause(22000);
+    sink.onLine(JSON.stringify({type:'step_finish'}));
+    await pause(22000);
+    sink.onLine(JSON.stringify({type:'session_end'}));
+    return {...result,status:'telemetry_probe_verified'};
+  }
   if(validated.mode==='task'){
     const before=run('git',['-C',target,'rev-parse','HEAD']);
     const dirty=run('git',['-C',target,'status','--porcelain','--untracked-files=all']);
@@ -172,7 +186,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
         prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL});
       writeFileSync(join(output,'result.json'),JSON.stringify(result,null,2)+'\n');
       console.log(JSON.stringify({status:result.status,model:result.model,patchAvailable:result.patchAvailable}));
-      if(!['bootstrap_verified','succeeded','no_changes'].includes(result.status))process.exitCode=2;
+      if(!['bootstrap_verified','telemetry_probe_verified','succeeded','no_changes'].includes(result.status))process.exitCode=2;
     }else throw new TypeError('Usage: node src/remote-run.mjs validate|run');
   }catch(error){console.error('Worker failed: '+error.message);process.exitCode=1;}
 }

@@ -39,9 +39,10 @@ try{
     })
     if(!$runs.Count){continue}
     $runId=[string](($runs|Measure-Object -Maximum).Maximum)
-    # Terminal failures already have an independent review status; do not reprocess indefinitely.
-    if(@($comments|Where-Object {$_.content -like ('[worker telemetry] terminal*https://github.com/parsfilo/oc-worker/actions/runs/'+$runId)}).Count -and
-       @($comments|Where-Object {$_.content -match '^\[worker telemetry\] (patch_candidate|failure) '}).Count){continue}
+    # Only skip a terminal failure that belongs to this exact run.
+    $url='https://github.com/parsfilo/oc-worker/actions/runs/'+$runId
+    if(@($comments|Where-Object {$_.content.Trim().EndsWith($url) -and $_.content -match '^\[worker telemetry\] terminal '}).Count -and
+       @($comments|Where-Object {$_.content.Trim().EndsWith($url) -and $_.content -match '^\[worker telemetry\] (patch_candidate|failure) '}).Count){continue}
     try{
       & (Join-Path $root 'scripts/observe-worker.ps1') -WorkspaceId $WorkspaceId -ProjectId $ProjectId -IssueId $issue.identifier -RunId $runId
       if(!$?){throw 'Observation returned failure'}
