@@ -5,7 +5,7 @@ import {evaluatePullRequest} from './pr-gate.mjs';
 export const REPOSITORY='parsfilo/oc-worker';
 export const MAX_REPAIRS=2;
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
-const path=x=>typeof x==='string'&&/^test\/[A-Za-z0-9_-]+\.test\.mjs$/.test(x);
+const path=x=>typeof x==='string'&&x.length<=120&&/^test\/[A-Za-z0-9_-]+\.test\.mjs$/.test(x);
 const branch=x=>typeof x==='string'&&/^(?:worker|repair)\/[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/.test(x);
 const bot=/^(?:sonarcloud|sonarqube|codacy|codecov|coderabbitai|coderabbit|dependabot)\[bot\]$/i;
 function checkScope(pr,scope){
@@ -46,6 +46,7 @@ export function planRepair(pr,scope,{reviewComments=[],attempts=[],reviewEvidenc
       !Number.isSafeInteger(match.id)||match.id<1)return result('blocked','bot_feedback_requires_trusted_review');
    findings.push({id:match.id,line:match.line,source:match.user.login});
  }
+ if(findings.length>8||failed.length>1)return result('blocked','ambiguous_or_excessive_signals');
  if(!failed.length&&!findings.length)return result('blocked','no_approved_repair_signal');
  const checks=failed.map(c=>({name:'test',url:c.detailsUrl}));
  const prompt=[

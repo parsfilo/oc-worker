@@ -42,16 +42,22 @@ function Get-PR {
 function Get-Scope {
   @{repository=$repo;number=$Number;headSha=[string]$state.currentHead;branch=$Branch;allowedPath=$AllowedPath}
 }
-function Get-Plan {
-  $pr=Get-PR
-  $reviews=@()
+function Get-Comments([string]$endpoint){
+  $result=@()
   for($page=1;$page -le 3;$page++){
-    $items=@((Invoke-Json 'gh' @('api',('repos/'+$repo+'/pulls/'+$Number+'/comments?per_page=100&page='+$page)))|ForEach-Object {$_})
-    $reviews+=$items
-    if($items.Count -lt 100){break}
-    if($page -eq 3){throw 'Review evidence exceeds bounded scope'}
+    $items=@((Invoke-Json 'gh' @('api',($endpoint+'?per_page=100&page='+$page)))|ForEach-Object {$_})
+    $result+=$items
+    if($items.Count -lt 100){return $result}
   }
-  $inputJson=@{pr=$pr;scope=(Get-Scope);evidence=@{reviewComments=$reviews;reviewEvidenceComplete=$true;attempts=@($state.attempts)}}|ConvertTo-Json -Depth 40 -Compress
+  throw 'Review evidence exceeds bounded scope'
+}
+function Get-Plan([switch]$BeforePublish){
+  $pr=Get-PR
+  $pr.comments=@(Get-Comments ('repos/'+$repo+'/issues/'+$Number+'/comments'))
+  $reviews=@(Get-Comments ('repos/'+$repo+'/pulls/'+$Number+'/comments'))
+  $history=@($state.attempts)
+  if($BeforePublish){$history=@($history|Where-Object {$_.headSha -ne $state.currentHead})}
+  $inputJson=@{pr=$pr;scope=(Get-Scope);evidence=@{reviewComments=$reviews;reviewEvidenceComplete=$true;attempts=$history}}|ConvertTo-Json -Depth 40 -Compress
   $raw=$inputJson|node (Join-Path $root 'src/pr-repair.mjs')
   if($LASTEXITCODE -ne 0){throw 'Repair planning failed'}
   $raw|ConvertFrom-Json
@@ -68,9 +74,10 @@ function Bind-Run($attempt){
   $attempt.bound=$true;Save-State
 }
 function Apply-Repair($attempt,$run){
-  # Never execute model-authored code on this credential-bearing controller.
+  # Apply only to a temporary index: never check out or execute model-generated code.
   $folder=Join-Path $env:TEMP ('oc-repair-'+[guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $folder | Out-Null
+  $oldIndex=$env:GIT_INDEX_FILE
   try{
     gh run download $attempt.runId -R $repo -n ('worker-result-'+$attempt.runId) -D $folder | Out-Null
     if($LASTEXITCODE -ne 0){throw 'Repair artifact unavailable'}
@@ -79,42 +86,47 @@ function Apply-Repair($attempt,$run){
     if($LASTEXITCODE -ne 0 -or !$candidate.readyForReview){throw 'Invalid repair candidate'}
     git -C $root fetch origin ('refs/heads/'+$Branch) | Out-Null
     if($LASTEXITCODE -ne 0 -or (git -C $root rev-parse FETCH_HEAD).Trim() -ne $state.currentHead){throw 'Branch changed before application'}
-    $worktree=Join-Path $env:USERPROFILE ('Desktop/OPS_WORKSPACE/GITHUB/.worktrees/parsfilo/oc-worker/repair-'+$Number+'-'+$attempt.runId)
-    if(Test-Path -LiteralPath $worktree){throw 'Existing repair worktree; inspect manually'}
-    New-Item -ItemType Directory -Force -Path (Split-Path $worktree -Parent)|Out-Null
-    $hooks=Join-Path $folder 'no-hooks';New-Item -ItemType Directory -Path $hooks|Out-Null
-    git -C $root -c ('core.hooksPath='+$hooks) worktree add --detach $worktree $state.currentHead | Out-Null
-    if($LASTEXITCODE -ne 0){throw 'Repair worktree failed'}
+    $env:GIT_INDEX_FILE=Join-Path $folder 'index'
+    git -C $root read-tree $state.currentHead
+    if($LASTEXITCODE -ne 0){throw 'Temporary index setup failed'}
     $patch=Join-Path $folder 'patch.diff'
-    $stats=@(git -C $worktree apply --numstat -- $patch)
+    $stats=@(git -C $root apply --numstat -- $patch)
     if($LASTEXITCODE -ne 0 -or $stats.Count -ne 1 -or $stats[0] -notmatch ('^[0-9]+\s+[0-9]+\s+'+[regex]::Escape($AllowedPath)+'$')){throw 'Patch paths outside approved file'}
-    git -C $worktree apply --index --check -- $patch
+    git -C $root apply --cached --check -- $patch
     if($LASTEXITCODE -ne 0){throw 'Patch does not apply'}
-    git -C $worktree apply --index -- $patch
+    git -C $root apply --cached -- $patch
     if($LASTEXITCODE -ne 0){throw 'Patch apply failed'}
-    $paths=@(git -C $worktree diff --cached --name-only)
-    $raw=@(git -C $worktree diff --cached --raw --no-abbrev)
+    $paths=@(git -C $root diff --cached --name-only $state.currentHead --)
+    $raw=@(git -C $root diff --cached --raw --no-abbrev $state.currentHead --)
     if($LASTEXITCODE -ne 0 -or $raw.Count -ne 1 -or $raw[0] -notmatch ('^:100644 100644 [a-f0-9]{40} [a-f0-9]{40} M\s+'+[regex]::Escape($AllowedPath)+'$')){throw 'Only a regular existing file edit is authorized'}
-    $verify=@{scope=(Get-Scope);plan=$attempt.plan;run=$run;receipt=$receipt;candidate=$candidate;changedPaths=$paths;parentSha=(git -C $worktree rev-parse HEAD).Trim()}|ConvertTo-Json -Depth 40 -Compress
+    $verify=@{scope=(Get-Scope);plan=$attempt.plan;run=$run;receipt=$receipt;candidate=$candidate;changedPaths=$paths;parentSha=$state.currentHead}|ConvertTo-Json -Depth 40 -Compress
     $verified=$verify|node (Join-Path $root 'src/pr-repair.mjs') verify|ConvertFrom-Json
     if($LASTEXITCODE -ne 0 -or $verified.state -ne 'candidate_verified'){throw 'Repair verification failed'}
-    git -C $worktree diff --cached --check
+    git -C $root diff --cached --check $state.currentHead --
     if($LASTEXITCODE -ne 0){throw 'Patch whitespace failure'}
-    if((git -C $worktree var GIT_AUTHOR_IDENT) -notmatch '^parsfilo <64752841\+parsfilo@users.noreply.github.com> ' -or (git -C $worktree var GIT_COMMITTER_IDENT) -notmatch '^parsfilo <64752841\+parsfilo@users.noreply.github.com> '){throw 'Unverified commit identity'}
-    git -C $worktree -c ('core.hooksPath='+$hooks) -c commit.gpgsign=false commit -m 'Repair failed worker validation' | Out-Null
-    if($LASTEXITCODE -ne 0){throw 'Repair commit failed'}
-    $commit=(git -C $worktree rev-parse HEAD).Trim()
-    if((git -C $worktree rev-parse 'HEAD^').Trim() -ne $state.currentHead -or (Get-PR).headRefOid -ne $state.currentHead){throw 'Head drift before push'}
+    if((git -C $root var GIT_AUTHOR_IDENT) -notmatch '^parsfilo <64752841\+parsfilo@users.noreply.github.com> ' -or (git -C $root var GIT_COMMITTER_IDENT) -notmatch '^parsfilo <64752841\+parsfilo@users.noreply.github.com> '){throw 'Unverified commit identity'}
+    $tree=(git -C $root write-tree).Trim()
+    if($LASTEXITCODE -ne 0 -or $tree -notmatch '^[a-f0-9]{40}$'){throw 'Repair tree failed'}
+    $commit=(git -C $root -c commit.gpgsign=false commit-tree $tree -p $state.currentHead -m 'Repair failed worker validation').Trim()
+    if($LASTEXITCODE -ne 0 -or $commit -notmatch '^[a-f0-9]{40}$'){throw 'Repair commit failed'}
+    $env:GIT_INDEX_FILE=$oldIndex
+    if((git -C $root rev-parse ($commit+'^')).Trim() -ne $state.currentHead){throw 'Repair parent mismatch'}
+    $fresh=Get-Plan -BeforePublish
+    if($fresh.state -ne 'dispatch' -or $fresh.prompt -ne $attempt.plan.prompt -or
+       (ConvertTo-Json -InputObject $fresh.checks -Depth 8 -Compress) -ne (ConvertTo-Json -InputObject $attempt.plan.checks -Depth 8 -Compress) -or
+       (ConvertTo-Json -InputObject $fresh.findings -Depth 8 -Compress) -ne (ConvertTo-Json -InputObject $attempt.plan.findings -Depth 8 -Compress)){throw 'Repair evidence changed; review before publishing'}
+    $hooks=Join-Path $folder 'no-hooks';New-Item -ItemType Directory -Path $hooks|Out-Null
     # Exact-head compare-and-swap, and the new commit is a verified direct descendant.
     $attempt.phase='publishing';$attempt.newHead=$commit;Save-State
-    git -C $worktree -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c ('core.hooksPath='+$hooks) push ('--force-with-lease=refs/heads/'+$Branch+':'+$state.currentHead) origin ('HEAD:refs/heads/'+$Branch)
+    git -C $root -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c ('core.hooksPath='+$hooks) push ('--force-with-lease=refs/heads/'+$Branch+':'+$state.currentHead) origin ($commit+':refs/heads/'+$Branch)
     if($LASTEXITCODE -ne 0){throw 'Repair push failed; reconcile journal'}
     if((Get-PR).headRefOid -ne $commit){throw 'Pushed head not yet confirmed; reconcile journal'}
     $attempt.phase='published';$state.currentHead=$commit;Save-State
-    git -C $root worktree remove $worktree
-    if($LASTEXITCODE -ne 0){throw 'Repair worktree retained'}
     Write-Output ('REPAIR_PUSHED_SAME_PR '+$Number+' '+$commit)
-  }finally{Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue}
+  }finally{
+    $env:GIT_INDEX_FILE=$oldIndex
+    Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }
 try{
   if(Test-Path -LiteralPath $journal){
@@ -134,6 +146,10 @@ try{
   $env:GH_TOKEN=gh auth token --hostname github.com --user parsfilo
   if($LASTEXITCODE -ne 0 -or !$env:GH_TOKEN -or (gh api user --jq .login) -ne 'parsfilo'){throw 'Wrong GitHub identity'}
   $env:GIT_TERMINAL_PROMPT='0'
+  if($env:GIT_DIR -or $env:GIT_WORK_TREE -or $env:GIT_INDEX_FILE){throw 'Unexpected Git environment'}
+  if((git -C $root symbolic-ref --short HEAD).Trim() -ne 'main' -or (git -C $root status --porcelain --untracked-files=no)){throw 'Execute requires clean canonical main'}
+  git -C $root fetch origin main | Out-Null
+  if($LASTEXITCODE -ne 0 -or (git -C $root rev-parse HEAD).Trim() -ne (git -C $root rev-parse origin/main).Trim()){throw 'Controller must be synchronized to main'}
   for($poll=0;$poll -lt $MaxPolls;$poll++){
     $pr=Get-PR
     if($pr.headRefOid -ne $state.currentHead -or $pr.headRefName -ne $Branch -or $pr.state -ne 'OPEN' -or $pr.isDraft -or $pr.isCrossRepository -ne $false -or $pr.headRepository.nameWithOwner -ne $repo -or $pr.author.login -ne 'parsfilo' -or $pr.baseRefName -ne 'main'){throw 'PR changed; no automatic mutation'}
