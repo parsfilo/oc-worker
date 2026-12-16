@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {evaluatePullRequest} from './pr-gate.mjs';
+import {classifyCiFailure} from './ci-failure.mjs';
 export const REPOSITORY='parsfilo/oc-worker';
 export const MAX_REPAIRS=2;
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
@@ -34,7 +35,7 @@ function checkScope(pr,scope){
     pr.author?.login!=='parsfilo'||pr.isCrossRepository!==false||pr.baseRefName!=='main'||
     pr.url!=='https://github.com/'+REPOSITORY+'/pull/'+scope.number)throw new Error('Repair PR identity mismatch');
 }
-export function planRepair(pr,scope,{reviewComments=[],attempts=[],reviewEvidenceComplete=false,changedFiles=[],changedFilesComplete=false}={}){
+export function planRepair(pr,scope,{reviewComments=[],attempts=[],reviewEvidenceComplete=false,changedFiles=[],changedFilesComplete=false,ciEvidence=null}={}){
  checkScope(pr,scope);
  if(!Array.isArray(attempts)||attempts.length>MAX_REPAIRS||attempts.some(a=>!sha(a?.headSha))||
     new Set(attempts.map(a=>a.headSha)).size!==attempts.length)throw new Error('Invalid attempt history');
@@ -46,7 +47,7 @@ export function planRepair(pr,scope,{reviewComments=[],attempts=[],reviewEvidenc
  if(gate.ready)return result('ready','independent_gate_passed');
  if(gate.checks.waiting.length||!gate.checks.total)return result('waiting','checks_pending_or_missing');
  if(pr.reviewDecision==='CHANGES_REQUESTED'||pr.reviewDecision==='REVIEW_REQUIRED')return result('blocked','human_review_gate');
- if(!['CLEAN','UNSTABLE','BLOCKED'].includes(pr.mergeStateStatus))return result('blocked','merge_state_requires_review');
+ if(!['CLEAN','UNSTABLE'].includes(pr.mergeStateStatus))return result('blocked','merge_state_requires_review');
  if(attempts.length>=MAX_REPAIRS)return result('blocked','repair_budget_exhausted');
  if(attempts.some(a=>a.headSha===scope.headSha))return result('blocked','head_already_attempted');
  // Only the known worker test check is an approved automatic CI repair signal.
@@ -67,7 +68,20 @@ export function planRepair(pr,scope,{reviewComments=[],attempts=[],reviewEvidenc
  }
  if(findings.length>8||failed.length>1)return result('blocked','ambiguous_or_excessive_signals');
  if(!failed.length&&!findings.length)return result('blocked','no_approved_repair_signal');
- const checks=failed.map(c=>({name:'test',url:c.detailsUrl}));
+ let proof=null;
+ if(failed.length){
+   // A failed check name alone is not evidence of a repairable test defect.
+   const classification=classifyCiFailure({check:failed[0],scope,ciEvidence});
+   if(classification.state!=='repairable')return result('blocked',classification.reason);
+   proof={...classification.proof,baseSha:pr.baseRefOid};
+   // A test-only repair must not be admitted if the PR also changes CI,
+   // dependencies, controller or any other file. Source proof is checked above.
+   if(scope.allowedPath!==sourcePath&&(!changedFilesComplete||!sha(pr.baseRefOid)||
+      pr.changedFiles!==1||!Array.isArray(changedFiles)||changedFiles.length!==1||
+      changedFiles[0]?.filename!==scope.allowedPath||changedFiles[0]?.status!=='modified'))
+     return result('blocked','test_repair_scope_unverified');
+ }
+ const checks=failed.map(c=>({name:'test',url:c.detailsUrl,proof}));
  const prompt=[
   'Repair the existing public pull request at the exact checked-out revision. Change only '+scope.allowedPath+'.',
   ...(checks.length?['The independently reported Worker checks/test job failed. Reproduce with npm test; fix the real failure, not the validation rule.']:[]),

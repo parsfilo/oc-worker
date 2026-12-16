@@ -51,6 +51,30 @@ function Get-Comments([string]$endpoint){
   }
   throw 'Review evidence exceeds bounded scope'
 }
+function Get-CiEvidence($pr){
+  $checks=@($pr.statusCheckRollup|Where-Object {$_.__typename -eq 'CheckRun' -and $_.name -eq 'test' -and $_.workflowName -eq 'Worker checks' -and $_.status -eq 'COMPLETED' -and $_.conclusion -eq 'FAILURE'})
+  if($checks.Count -ne 1 -or $checks[0].detailsUrl -notmatch '^https://github\.com/parsfilo/oc-worker/actions/runs/([1-9][0-9]{0,15})/job/([1-9][0-9]{0,15})$'){return $null}
+  $runId=$Matches[1];$jobId=$Matches[2]
+  # Confirm immutable trusted workflow and npm entrypoint at the PR head.
+  foreach($path in @('.github/workflows/ci.yml','package.json')){
+    $expected=(git -C $root rev-parse ('HEAD:'+$path)).Trim()
+    if($LASTEXITCODE -ne 0 -or $expected -notmatch '^[a-f0-9]{40}$'){throw 'Trusted CI input unavailable'}
+    $actual=Invoke-Json 'gh' @('api',('repos/'+$repo+'/contents/'+$path+'?ref='+$pr.headRefOid),'--jq','{sha}')
+    if($actual.sha -ne $expected){return $null}
+  }
+  $run=Invoke-Json 'gh' @('api',('repos/'+$repo+'/actions/runs/'+$runId),'--jq','{id,event,head_sha,head_branch,path,status,conclusion,run_attempt,check_suite_id,repository:{full_name:.repository.full_name},head_repository:{full_name:.head_repository.full_name}}')
+  $job=Invoke-Json 'gh' @('api',('repos/'+$repo+'/actions/jobs/'+$jobId),'--jq','{id,run_id,head_sha,run_attempt,status,conclusion,name,check_run_url,html_url,steps:[.steps[]|{name,status,conclusion,number}]}')
+  $check=Invoke-Json 'gh' @('api',('repos/'+$repo+'/check-runs/'+$jobId),'--jq','{id,name,status,conclusion,head_sha,details_url,app:{id:.app.id,slug:.app.slug},check_suite:{id:.check_suite.id}}')
+  $summary=$null
+  # Only parse logs from a failed test step. Never relay raw log content or
+  # persist it in the journal; the parser emits numeric evidence only.
+  if($job.run_id -eq [long]$runId -and $job.head_sha -eq $pr.headRefOid -and @($job.steps|Where-Object {$_.number -eq 4 -and $_.name -eq 'Run npm test' -and $_.conclusion -eq 'failure'}).Count -eq 1){
+    $raw=node (Join-Path $root 'src/ci-failure.mjs') $runId $jobId
+    if($LASTEXITCODE -ne 0){throw 'CI test log evidence rejected'}
+    $summary=$raw|ConvertFrom-Json
+  }
+  return @{run=$run;job=$job;checkRun=$check;summary=$summary}
+}
 function Get-Plan([switch]$BeforePublish){
   $pr=Get-PR
   $pr.comments=@(Get-Comments ('repos/'+$repo+'/issues/'+$Number+'/comments'))
@@ -58,14 +82,22 @@ function Get-Plan([switch]$BeforePublish){
   $history=@($state.attempts)
   if($BeforePublish){$history=@($history|Where-Object {$_.headSha -ne $state.currentHead})}
   $files=@();$filesComplete=$false
-  if($AllowedPath -eq 'src/worker.mjs'){
-    if($pr.changedFiles -lt 1 -or $pr.changedFiles -gt 2){throw 'Source repair PR has unapproved scope'}
+  if($pr.changedFiles -ge 1 -and $pr.changedFiles -le 2){
     $files=@((Invoke-Json 'gh' @('api',('repos/'+$repo+'/pulls/'+$Number+'/files?per_page=100'),'--jq','[.[]|{filename,status}]'))|ForEach-Object {$_})
     $fresh=Get-PR
     if($fresh.headRefOid -ne $pr.headRefOid -or $fresh.baseRefOid -ne $pr.baseRefOid -or $fresh.changedFiles -ne $pr.changedFiles -or $files.Count -ne $pr.changedFiles){throw 'Source scope evidence changed'}
     $filesComplete=$true
   }
-  $inputJson=@{pr=$pr;scope=(Get-Scope);evidence=@{reviewComments=$reviews;reviewEvidenceComplete=$true;attempts=$history;changedFiles=$files;changedFilesComplete=$filesComplete}}|ConvertTo-Json -Depth 40 -Compress
+  $ci=$null
+  if($filesComplete -and $pr.state -eq 'OPEN' -and !$pr.isDraft -and $pr.headRefOid -eq $state.currentHead -and
+     $pr.reviewDecision -notin @('CHANGES_REQUESTED','REVIEW_REQUIRED') -and $pr.mergeStateStatus -in @('CLEAN','UNSTABLE') -and
+     $history.Count -lt 2 -and !@($history|Where-Object {$_.headSha -eq $state.currentHead}).Count){
+    $ci=Get-CiEvidence $pr
+    $fresh=Get-PR
+    if($fresh.headRefOid -ne $pr.headRefOid -or $fresh.baseRefOid -ne $pr.baseRefOid -or $fresh.changedFiles -ne $pr.changedFiles -or
+       (ConvertTo-Json -InputObject $fresh.statusCheckRollup -Depth 10 -Compress) -ne (ConvertTo-Json -InputObject $pr.statusCheckRollup -Depth 10 -Compress)){throw 'CI evidence changed'}
+  }
+  $inputJson=@{pr=$pr;scope=(Get-Scope);evidence=@{reviewComments=$reviews;reviewEvidenceComplete=$true;attempts=$history;changedFiles=$files;changedFilesComplete=$filesComplete;ciEvidence=$ci}}|ConvertTo-Json -Depth 40 -Compress
   $raw=$inputJson|node (Join-Path $root 'src/pr-repair.mjs')
   if($LASTEXITCODE -ne 0){throw 'Repair planning failed'}
   $raw|ConvertFrom-Json
