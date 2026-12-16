@@ -43,6 +43,11 @@ on:
         description: Public task instructions (never include secrets)
         type: string
         required: false
+      quality_envelope:
+        description: Bounded public quality query scope (not a credential)
+        type: string
+        required: false
+        default: ''
       dispatch_key:
         description: Optional opaque repair correlation key (not a credential)
         type: string
@@ -71,6 +76,7 @@ jobs:
           OC_TARGET_SHA: ${{ inputs.target_sha }}
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}
+          OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
           OC_DISPATCH_KEY: ${{ inputs.dispatch_key }}
         shell: bash
         run: |
@@ -105,6 +111,7 @@ jobs:
         env:
           OC_PROFILE: ${{ inputs.profile }}
           OC_WORKER_HOME: ${{ steps.runtime.outputs.home }}
+          OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
         shell: bash
         run: |
           set -euo pipefail
@@ -115,11 +122,13 @@ jobs:
         env:
           OC_PROFILE: ${{ inputs.profile }}
           OC_WORKER_HOME: ${{ steps.runtime.outputs.home }}
+          OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p output
           node src/profile-verify.mjs "$OC_PROFILE" | tee output/profile-check.json
+          if [[ -n "$OC_QUALITY_ENVELOPE" ]]; then node -e 'const p=require("./output/profile-check.json");if(!p.runtimeRegistrationVerified||!p.connectedMcp.includes("quality-live"))process.exit(1)'; fi
       - name: Execute public pilot
         id: execute
         env:
@@ -129,6 +138,7 @@ jobs:
           OC_TARGET_SHA: ${{ inputs.target_sha }}
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}
+          OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
           OC_WORKER_HOME: ${{ steps.runtime.outputs.home }}
         run: bash scripts/run-public-worker.sh start
       - name: Live progress 1

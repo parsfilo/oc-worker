@@ -41,6 +41,7 @@ if($Operation -eq 'dispatch'){
     $oldRun=Get-RunDetails $match.Groups[1].Value
     if($oldRun.status -ne 'completed' -or $oldRun.conclusion -ne 'failure'){throw 'Prior dispatch not failed; no duplicate run'}
   }
+  $qualityEnvelope=''
   if($QualityScopeFile){
     if($Mode -ne 'task' -or $Profile -ne 'developer' -or $PublicPrompt -or !$TargetSha){throw 'Explicit quality task scope required'}
     # Scope comes from the trusted task owner, never from issue comments or target files.
@@ -53,14 +54,16 @@ if($Operation -eq 'dispatch'){
     if($quality.state -eq 'requires_review'){Write-Output 'QUALITY_TASK_REQUIRES_REVIEW';exit 0}
     if($quality.state -ne 'ready_for_dispatch' -or !$quality.prompt){throw 'Quality task scope mismatch'}
     $PublicPrompt=$quality.prompt
+    $qualityEnvelope=[string]$quality.qualityEnvelope
+    if($qualityEnvelope -notmatch '^[A-Za-z0-9_-]{1,8192}$'){throw 'Missing quality query envelope'}
   }
   $old=@{}
-  foreach($key in @('OC_MODE','OC_PROFILE','OC_TARGET_REPO','OC_TARGET_SHA','OC_MODEL','OC_PROMPT')){
+  foreach($key in @('OC_MODE','OC_PROFILE','OC_TARGET_REPO','OC_TARGET_SHA','OC_MODEL','OC_PROMPT','OC_QUALITY_ENVELOPE')){
     $old[$key]=[Environment]::GetEnvironmentVariable($key,'Process')
   }
   try{
     $env:OC_MODE=$Mode;$env:OC_PROFILE=$Profile;$env:OC_TARGET_REPO=$TargetRepository
-    $env:OC_TARGET_SHA=$TargetSha;$env:OC_MODEL=$Model;$env:OC_PROMPT=$PublicPrompt
+    $env:OC_TARGET_SHA=$TargetSha;$env:OC_MODEL=$Model;$env:OC_PROMPT=$PublicPrompt;$env:OC_QUALITY_ENVELOPE=$qualityEnvelope
     node (Join-Path $root 'src/remote-run.mjs') validate | Out-Null
     if($LASTEXITCODE -ne 0){throw 'Rejected public task envelope'}
   }finally{
@@ -85,6 +88,7 @@ if($Operation -eq 'dispatch'){
     $argsList=@('workflow','run','remote-worker.yml','-R',$repo,'--ref','main',
       '-f',('mode='+$Mode),'-f',('profile='+$Profile),'-f',('target_repository='+$TargetRepository),
       '-f',('target_sha='+$TargetSha),'-f',('model='+$Model),'-f',('prompt='+$PublicPrompt))
+    if($qualityEnvelope){$argsList+=@('-f',('quality_envelope='+$qualityEnvelope))}
     $output=gh @argsList
     if($LASTEXITCODE -ne 0){throw 'Workflow dispatch failed'}
     $url=($output | Out-String).Trim()

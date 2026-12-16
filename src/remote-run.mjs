@@ -7,6 +7,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 import { getProfile,validateProfile } from './profiles.mjs';
 import { fetchCatalog,freeCatalog } from './catalog.mjs';
 import { createTelemetrySink, streamOpenCode } from './telemetry.mjs';
+import {decodeEnvelope} from './public-quality.mjs';
+import {createQualitySession} from './quality-live-mcp.mjs';
 
 const allowedOwners = new Set(['oaslananka','parsfilo']);
 export function validateTask(raw) {
@@ -26,7 +28,14 @@ export function validateTask(raw) {
   if(mode==='telemetry-probe' && (prompt || repository!=='parsfilo/oc-worker' || !raw.sha || profile.name!=='developer')) throw new TypeError('Invalid telemetry probe scope');
   const model=raw.model??'auto';
   if(model!=='auto' && !/^opencode\/[a-z0-9][a-z0-9._-]*$/.test(model)) throw new TypeError('Invalid model ID');
-  return {mode,profile:profile.name,repository,sha:raw.sha??'',prompt,model};
+  const qualityEnvelope=raw.qualityEnvelope??'';
+  if(qualityEnvelope){
+    const v=decodeEnvelope(qualityEnvelope);
+    if(!['task','bootstrap'].includes(mode)||profile.name!=='developer'||v.scope.repository!==repository||v.scope.headSha!==raw.sha||
+       (mode==='task'?!v.findings.length:v.findings.length!==0||prompt!==''))
+      throw new TypeError('Quality scope does not match task');
+  }else if(typeof qualityEnvelope!=='string')throw new TypeError('Invalid quality envelope');
+  return {mode,profile:profile.name,repository,sha:raw.sha??'',prompt,model,...(qualityEnvelope?{qualityEnvelope}:{})};
 }
 export function classifyModelOutput(result, expectedSmoke=false) {
   let answer='', errors=[];
@@ -73,7 +82,8 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
   const output=join(root,'output');
   mkdirSync(output,{recursive:true});
   const expectedProfile=validateProfile(getProfile(validated.profile));
-  if(validated.mode==='task' && expectedProfile.mcp.length){
+  if(validated.qualityEnvelope)expectedProfile.mcp.push('quality-live');
+  if((validated.mode==='task'||validated.qualityEnvelope) && expectedProfile.mcp.length){
     const evidenceFile=join(output,'profile-check.json');
     if(!existsSync(evidenceFile))throw new Error('Required MCP profile evidence missing');
     const evidence=JSON.parse(readFileSync(evidenceFile,'utf8'));
@@ -88,7 +98,20 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
     repository:validated.repository,sha:validated.sha||null,model:null,
     status:'bootstrap_verified',modelExecuted:false,patchAvailable:false,
     modelOutcome:null,patchSha256:null,validation:'not_run'};
-  if(validated.mode==='bootstrap')return result;
+  if(validated.mode==='bootstrap'){
+    if(validated.qualityEnvelope){
+      const envelope=decodeEnvelope(validated.qualityEnvelope);
+      const current=run('git',['-C',target,'rev-parse','HEAD']);
+      if(current.status!==0||current.stdout.trim()!==validated.sha)throw new Error('Quality probe target revision mismatch');
+      const reply=await createQualitySession(envelope)('refresh');
+      if(reply.isError)throw new Error('Quality live probe unavailable');
+      const evidence=JSON.parse(reply.content[0].text);
+      const providers=Object.entries(evidence.providers).map(([name,p])=>({name,state:p.state,...(p.state==='verified'?{gate:p.gate}:{reason:p.reason})}));
+      if(!providers.length||providers.some(p=>p.state!=='verified'))throw new Error('Quality live probe incomplete');
+      result.qualityProbe={verified:true,providers};
+    }
+    return result;
+  }
   if(validated.mode==='telemetry-probe'){
     const sink=sinkFactory(output);
     // Synthetic transport acceptance, never a model invocation.
@@ -178,14 +201,14 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
     if(args[0]==='validate'){
       const task=validateTask({mode:process.env.OC_MODE,profile:process.env.OC_PROFILE,
         repository:process.env.OC_TARGET_REPO,sha:process.env.OC_TARGET_SHA,
-        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL});
+        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE});
       console.log(JSON.stringify({valid:true,mode:task.mode,profile:task.profile}));
     }else if(args[0]==='run'){
       const output=resolve('output');
       mkdirSync(output,{recursive:true});
       const result=await runTask({mode:process.env.OC_MODE,profile:process.env.OC_PROFILE,
         repository:process.env.OC_TARGET_REPO,sha:process.env.OC_TARGET_SHA,
-        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL});
+        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE});
       writeFileSync(join(output,'result.json'),JSON.stringify(result,null,2)+'\n');
       console.log(JSON.stringify({status:result.status,model:result.model,patchAvailable:result.patchAvailable}));
       if(!['bootstrap_verified','telemetry_probe_verified','succeeded','no_changes'].includes(result.status))process.exitCode=2;

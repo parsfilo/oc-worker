@@ -55,6 +55,7 @@ export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd
   serverUrl,env:baseEnv=process.env,attempts=1,pause=pauseSync,deadline=Date.now()+60000}={}){
   if(typeof home!=='string' || !home)throw new Error('Worker home missing');
   const profile=validateProfile(getProfile(name));
+  if(baseEnv.OC_QUALITY_ENVELOPE){if(name!=='developer')throw new Error('Unexpected quality scope');profile.mcp.push('quality-live');}
   const env=profileEnv(home,baseEnv);
   const flags=serverUrl?['--server',serverUrl]:['--standalone'];
   const options={env,cwd,attempts,pause,deadline};

@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { getProfile, validateProfile } from './profiles.mjs';
+import {decodeEnvelope} from './public-quality.mjs';
 
 export const toolSpecs = Object.freeze({
   git:{check:['git','--version']},
@@ -73,6 +74,11 @@ export function prepareProfile(name, {home, root, execute=run, env=process.env}=
   }
   const mcp={};
   for(const id of profile.mcp) mcp[id]=mcpSpecs[id].config;
+  if(env.OC_QUALITY_ENVELOPE){
+    decodeEnvelope(env.OC_QUALITY_ENVELOPE);
+    if(name!=='developer')throw new Error('Quality scope requires developer profile');
+    mcp['quality-live']={type:'local',codemode:false,command:[process.execPath,join(resolve(root),'src','quality-live-mcp.mjs'),env.OC_QUALITY_ENVELOPE],timeout:50000};
+  }
   const config={...Object.keys(mcp).length?{mcp:{servers:mcp}}:{},skills:[join(isolated,'.config','opencode','skills')],permissions:[{action:'external_directory',resource:'*',effect:'deny'}]};
   const location=join(isolated,'.config','opencode','opencode.json');
   writeFileSync(location,JSON.stringify(config,null,2)+'\n',{mode:0o600});
