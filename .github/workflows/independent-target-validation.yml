@@ -1,0 +1,89 @@
+name: Independent target validation
+run-name: Independent validation ${{ inputs.validation_key }}
+on:
+  workflow_dispatch:
+    inputs:
+      validation_key:
+        description: Controller-owned independent validation correlation key
+        type: string
+        required: true
+      model_run_id:
+        description: Exact completed model worker run ID
+        type: string
+        required: true
+      target_repository:
+        description: Controller-approved public target repository
+        type: string
+        required: true
+      target_sha:
+        description: Exact approved target PR head SHA
+        type: string
+        required: true
+      plan_json:
+        description: Controller-prepared digest-bound validation plan
+        type: string
+        required: true
+      authorization_json:
+        description: Controller-prepared scoped authorization (not a credential)
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: independent-validation-${{ inputs.validation_key }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.actor == 'parsfilo' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout trusted worker code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up trusted Node.js runtime
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - name: Validate controller dispatch envelope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OC_VALIDATION_KEY: ${{ inputs.validation_key }}
+          OC_MODEL_RUN_ID: ${{ inputs.model_run_id }}
+          OC_TARGET_REPO: ${{ inputs.target_repository }}
+          OC_TARGET_SHA: ${{ inputs.target_sha }}
+          OC_PLAN_JSON: ${{ inputs.plan_json }}
+          OC_AUTH_JSON: ${{ inputs.authorization_json }}
+        run: |
+          node --input-type=module -e "import {verifyHostedEnvelope} from './scripts/run-independent-target.mjs';verifyHostedEnvelope(process.env)"
+      - name: Checkout exact public target revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.target_repository }}
+          ref: ${{ inputs.target_sha }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+      - name: Run independent validation in a networkless container
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OC_VALIDATION_KEY: ${{ inputs.validation_key }}
+          OC_MODEL_RUN_ID: ${{ inputs.model_run_id }}
+          OC_TARGET_REPO: ${{ inputs.target_repository }}
+          OC_TARGET_SHA: ${{ inputs.target_sha }}
+          OC_PLAN_JSON: ${{ inputs.plan_json }}
+          OC_AUTH_JSON: ${{ inputs.authorization_json }}
+        run: |
+          mkdir -p output
+          node scripts/run-independent-target.mjs
+      - name: Preserve independent result, even on test failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: independent-validation-${{ github.run_id }}
+          path: output/validation.json
+          if-no-files-found: error
+          retention-days: 7

@@ -26,7 +26,7 @@ $parsedComments=ConvertFrom-Json -InputObject ($rawComments | Out-String)
 $comments=@($parsedComments | ForEach-Object {$_})
 if($LASTEXITCODE -ne 0){throw 'Comments unavailable'}
 function Get-RunDetails([string]$id){
-  $details=gh run view $id -R $repo --json 'databaseId,workflowName,event,headSha,status,conclusion,url,jobs' | ConvertFrom-Json
+  $details=gh run view $id -R $repo --json 'databaseId,workflowName,event,headSha,status,conclusion,url,jobs,displayTitle,attempt' | ConvertFrom-Json
   if($LASTEXITCODE -ne 0){throw 'GitHub lookup failed'}
   if([string]$details.databaseId -ne $id -or $details.workflowName -ne 'Remote worker' -or $details.event -ne 'workflow_dispatch' -or $details.url -ne ('https://github.com/'+$repo+'/actions/runs/'+$id)){throw 'Untrusted run identity'}
   return $details
@@ -88,7 +88,11 @@ if($Operation -eq 'dispatch'){
     $argsList=@('workflow','run','remote-worker.yml','-R',$repo,'--ref','main',
       '-f',('mode='+$Mode),'-f',('profile='+$Profile),'-f',('target_repository='+$TargetRepository),
       '-f',('target_sha='+$TargetSha),'-f',('model='+$Model),'-f',('prompt='+$PublicPrompt))
-    if($qualityEnvelope){$argsList+=@('-f',('quality_envelope='+$qualityEnvelope))}
+    $dispatchKey=''
+    if($qualityEnvelope){
+      $dispatchKey='repair-'+[guid]::NewGuid().ToString('N')
+      $argsList+=@('-f',('quality_envelope='+$qualityEnvelope),'-f',('dispatch_key='+$dispatchKey))
+    }
     $output=gh @argsList
     if($LASTEXITCODE -ne 0){throw 'Workflow dispatch failed'}
     $url=($output | Out-String).Trim()
@@ -98,6 +102,7 @@ if($Operation -eq 'dispatch'){
   if($url -notmatch '^https://github.com/parsfilo/oc-worker/actions/runs/([1-9][0-9]*)$'){throw 'Unable to verify dispatch URL'}
   $id=$Matches[1]
   $details=Get-RunDetails $id
+  if($qualityEnvelope -and ($details.displayTitle -ne ('Remote worker '+$dispatchKey) -or $details.attempt -ne 1)){throw 'Quality dispatch correlation mismatch'}
   $comment='Worker dispatch: '+$url+' | '+$details.headSha+' | '+$Mode+' | '+$Profile+' | '+$TargetRepository+' | '+$TargetSha
   multica issue comment add $IssueId --workspace-id $WorkspaceId --content $comment --idempotency-key ('worker-dispatch-'+$IssueId+'-'+$id) --output table | Out-Null
   if($LASTEXITCODE -ne 0){throw ('Dispatch succeeded but issue linking failed: '+$url)}

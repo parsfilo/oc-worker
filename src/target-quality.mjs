@@ -7,7 +7,7 @@ import {discoverSonarProjects,verifiedCodacyRepository,validRoot} from './qualit
 const sha=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s);
 const id=n=>Number.isSafeInteger(n)&&n>0;
 const token=s=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(s);
-const pathOk=p=>typeof p==='string'&&p.length<=240&&!p.includes('\\')&&!p.startsWith('/')&&p.split('/').every(x=>x&&x!=='.'&&x!=='..'&&/^[A-Za-z0-9_.@+ -]+$/.test(x));
+const pathOk=p=>typeof p==='string'&&p.length<=240&&!p.includes('\\')&&!p.startsWith('/')&&p.split('/').every(x=>x&&x!=='.'&&x!=='..'&&/^(?:[A-Za-z0-9_.@+ -]+|\([A-Za-z0-9_-]+\)|\[[A-Za-z0-9_-]+\])$/.test(x));
 const exact=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).every(k=>keys.includes(k));
 const fail=()=>{throw Error('Target quality scope or evidence rejected');};
 const unavailable=reason=>({state:'unverified',reason,findings:[]});
