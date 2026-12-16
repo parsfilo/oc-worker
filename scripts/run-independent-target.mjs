@@ -138,9 +138,17 @@ export async function runIndependentHosted(env=process.env){
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{
-  if(process.argv.length!==2)fail();
-  const outcome=await runIndependentHosted();
-  process.stdout.write(JSON.stringify(outcome)+'\n');
+  // The workflow's first envelope-check step uses the same fail-closed
+  // result writer as the full runner. Rejected dispatches get a minimal,
+  // nonpublishable artifact before the target checkout can start.
+  if(process.argv.length===3&&process.argv[2]==='preflight'){
+   verifyHostedEnvelope(process.env);
+   process.stdout.write('Independent validation envelope verified\n');
+  }else{
+   if(process.argv.length!==2)fail();
+   const outcome=await runIndependentHosted();
+   process.stdout.write(JSON.stringify(outcome)+'\n');
+  }
  }catch{
   // Preserve a small, non-publishable failure artifact even when early
   // envelope or repository checks reject the job before tests start.

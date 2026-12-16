@@ -89,3 +89,35 @@ test('hosted runner preserves minimal nonpublishable rejection evidence when pre
   assert.equal(readFileSync(path,'utf8'),existing);
  }finally{rmSync(root,{recursive:true,force:true});}
 });
+test('workflow preflight CLI verifies valid dispatch and safely preserves rejected dispatch receipt',()=>{
+ const root=mkdtempSync(join(tmpdir(),'oc-preflight-'));
+ try{
+  const script=resolve('scripts/run-independent-target.mjs');
+  const workflow=readFileSync(resolve('.github/workflows/independent-target-validation.yml'),'utf8');
+  assert.match(workflow,/node scripts\/run-independent-target\.mjs preflight/);
+  assert.match(workflow,/if-no-files-found: error/);
+  const valid=spawnSync(process.execPath,[script,'preflight'],{
+   cwd:root,env:{...process.env,...fixture().env},encoding:'utf8',timeout:12000
+  });
+  assert.equal(valid.status,0);
+  assert.match(valid.stdout,/Independent validation envelope verified/);
+  const secret='do-not-log-this-sensitive-input';
+  const badEnv={...process.env,...fixture().env,OC_AUTH_JSON:secret};
+  const failed=spawnSync(process.execPath,[script,'preflight'],{
+   cwd:root,env:badEnv,encoding:'utf8',timeout:12000
+  });
+  assert.equal(failed.status,1);
+  assert.match(failed.stderr,/Independent target runner rejected/);
+  const path=join(root,'output','validation.json');
+  const bytes=readFileSync(path,'utf8');
+  assert.deepEqual(JSON.parse(bytes),{
+   version:1,state:'independent_validation_rejected',publishable:false
+  });
+  assert.ok(!bytes.includes(secret));
+  const second=spawnSync(process.execPath,[script,'preflight'],{
+   cwd:root,env:badEnv,encoding:'utf8',timeout:12000
+  });
+  assert.equal(second.status,1);
+  assert.equal(readFileSync(path,'utf8'),bytes);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
