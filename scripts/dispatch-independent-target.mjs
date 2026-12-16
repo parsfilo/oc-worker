@@ -22,8 +22,8 @@ function gh(args,input,token){
 function readJson(args,token){
  try{return JSON.parse(gh(args,undefined,token));}catch{reject();}
 }
-const api=(path,token)=>readJson(['api','--hostname','github.com',path],token);
-function storedToken(account){
+export const api=(path,token)=>readJson(['api','--hostname','github.com',path],token);
+export function storedToken(account){
  if(!['oaslananka','parsfilo'].includes(account))reject();
  const env={...process.env};
  delete env.GH_TOKEN;
@@ -36,13 +36,13 @@ function storedToken(account){
  if(token.length<10||token.length>4096||/\s/.test(token))reject();
  return token;
 }
-function liveIdentity(a,token){
+export function liveIdentity(a,token){
  const s=a.scope,r='repos/'+s.repository;
  return {account:api('user',token),repository:api(r,token),
   pr:api(r+'/pulls/'+s.number,token),
   branch:api(r+'/branches/'+encodeURIComponent(a.headBranch),token)};
 }
-const liveWorkerSha=token=>{
+export const liveWorkerSha=token=>{
  const x=api('repos/'+worker+'/commits/main',token);
  if(!x?.sha||typeof x.sha!=='string')reject();
  return x.sha;
