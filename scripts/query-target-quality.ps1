@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory=$true)][string]$ScopeFile
+  [Parameter(Mandatory=$true)][string]$ScopeFile,
+  [switch]$PrepareTask
 )
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
@@ -24,7 +25,8 @@ if($spec.codacy -eq $true){
 }
 Push-Location -LiteralPath $root
 try{
-  if($entry){node (Join-Path $root 'src/target-quality.mjs') $scope $entry}
-  else{node (Join-Path $root 'src/target-quality.mjs') $scope}
+  $script=if($PrepareTask){'src/quality-task.mjs'}else{'src/target-quality.mjs'}
+  if($entry){node (Join-Path $root $script) $scope $entry}
+  else{node (Join-Path $root $script) $scope}
   exit $LASTEXITCODE
 }finally{Pop-Location}

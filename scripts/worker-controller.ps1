@@ -9,6 +9,7 @@ param(
   [string]$TargetSha='',
   [string]$Model='auto',
   [string]$PublicPrompt='',
+  [string]$QualityScopeFile='',
   [string]$RunId='',
   [switch]$Follow
 )
@@ -40,6 +41,19 @@ if($Operation -eq 'dispatch'){
     $oldRun=Get-RunDetails $match.Groups[1].Value
     if($oldRun.status -ne 'completed' -or $oldRun.conclusion -ne 'failure'){throw 'Prior dispatch not failed; no duplicate run'}
   }
+  if($QualityScopeFile){
+    if($Mode -ne 'task' -or $Profile -ne 'developer' -or $PublicPrompt -or !$TargetSha){throw 'Explicit quality task scope required'}
+    # Scope comes from the trusted task owner, never from issue comments or target files.
+    $exe=Join-Path $PSHOME 'powershell.exe'
+    $prepared=& $exe -NoProfile -NonInteractive -File (Join-Path $root 'scripts/query-target-quality.ps1') -ScopeFile $QualityScopeFile -PrepareTask
+    if($LASTEXITCODE -ne 0){throw 'Quality task preparation failed'}
+    $quality=$prepared|ConvertFrom-Json
+    if($quality.repository -ne $TargetRepository -or $quality.headSha -ne $TargetSha){throw 'Quality task scope mismatch'}
+    if($quality.state -eq 'no_actionable_findings'){Write-Output 'QUALITY_TASK_NO_ACTIONABLE_FINDINGS';exit 0}
+    if($quality.state -eq 'requires_review'){Write-Output 'QUALITY_TASK_REQUIRES_REVIEW';exit 0}
+    if($quality.state -ne 'ready_for_dispatch' -or !$quality.prompt){throw 'Quality task scope mismatch'}
+    $PublicPrompt=$quality.prompt
+  }
   $old=@{}
   foreach($key in @('OC_MODE','OC_PROFILE','OC_TARGET_REPO','OC_TARGET_SHA','OC_MODEL','OC_PROMPT')){
     $old[$key]=[Environment]::GetEnvironmentVariable($key,'Process')
@@ -60,6 +74,14 @@ if($Operation -eq 'dispatch'){
       if($LASTEXITCODE -ne 0){throw 'Account switch failed'}
     }
     if((gh api user --jq .login) -ne 'parsfilo'){throw 'Wrong dispatch identity'}
+    if($QualityScopeFile){
+      $fresh=gh api ('repos/'+$TargetRepository+'/pulls/'+$quality.number)|ConvertFrom-Json
+      if($LASTEXITCODE -ne 0 -or $fresh.state -ne 'open' -or $fresh.number -ne $quality.number -or
+         $fresh.head.sha -ne $TargetSha -or $fresh.base.sha -ne $quality.baseSha -or
+         $fresh.head.repo.id -ne $quality.repositoryId -or $fresh.base.repo.id -ne $quality.repositoryId -or
+         $fresh.head.repo.full_name -cne $TargetRepository -or $fresh.base.repo.full_name -cne $TargetRepository -or
+         $fresh.head.repo.private -ne $false -or $fresh.base.repo.private -ne $false){throw 'Quality target changed before dispatch'}
+    }
     $argsList=@('workflow','run','remote-worker.yml','-R',$repo,'--ref','main',
       '-f',('mode='+$Mode),'-f',('profile='+$Profile),'-f',('target_repository='+$TargetRepository),
       '-f',('target_sha='+$TargetSha),'-f',('model='+$Model),'-f',('prompt='+$PublicPrompt))
@@ -82,6 +104,7 @@ if($Operation -eq 'dispatch'){
   }
   exit 0
 }
+if($QualityScopeFile){throw 'Quality scope is dispatch-only'}
 if($RunId -notmatch '^[1-9][0-9]{0,15}$'){throw 'RunId required for completion'}
 $run=Get-RunDetails $RunId
 if($run.status -ne 'completed'){throw 'Run is not terminal'}

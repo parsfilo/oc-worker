@@ -59,7 +59,7 @@ export function normalizeCodacy(response,s,branch){
    if(!i||i.commitInfo?.sha!==s.headSha)return null;
    return {id:typeof i.issueId==='string'||Number.isSafeInteger(i.issueId)?String(i.issueId):null,
       path:i.filePath,line:i.lineNumber,rule:typeof i.patternInfo?.id==='number'?String(i.patternInfo.id):i.patternInfo?.id,
-      severity:i.patternInfo?.severityLevel};
+      severity:i.patternInfo?.severityLevel,...(id(i.resultDataId)?{detailId:i.resultDataId}:{})};
  });
  if(!f)return unavailable('codacy_finding_schema_or_scope_unverified');
  return {state:'verified',revision:s.headSha,gate:p.isUpToStandards?'pass':'fail',findings:f};
@@ -85,7 +85,25 @@ export function normalizeSonar(component,prList,response,gate,s,branch){
  if(!f)return unavailable('sonar_finding_schema_or_scope_unverified');
  return {state:'verified',revision:s.headSha,gate:gate.projectStatus.status==='OK'?'pass':'fail',findings:f};
 }
-export function queryTargetQuality(scope,{run=spawnSync,codacyEntry}={}){
+export function sonarRuleDetails(response,f){
+ const r=response?.rule;
+ if(r?.key!==f.rule||r.status!=='READY'||!token(r.type))return {state:'unverified'};
+ return {state:'verified',rule:f.rule,category:r.type};
+}
+export function codacyRuleDetails(response,f,headSha){
+ const i=response?.issue,p=response?.pattern;
+ if(!i||!p||String(i.issueId)!==f.id||i.resultDataId!==f.detailId||i.filePath!==f.path||
+    i.lineNumber!==f.line||i.commitInfo?.sha!==headSha||String(i.patternInfo?.id)!==f.rule||
+    String(p.id)!==f.rule||!token(i.patternInfo?.category))return {state:'unverified'};
+ return {state:'verified',rule:f.rule,category:i.patternInfo.category};
+}
+function enrichFindings(result,read){
+ if(result.state!=='verified'||result.gate!=='fail'||result.findings.length>8)return result;
+ return {...result,findings:result.findings.map(f=>{
+  try{return {...f,details:read(f)};}catch{return {...f,details:{state:'unverified'}};}
+ })};
+}
+export function queryTargetQuality(scope,{run=spawnSync,codacyEntry,includeDetails=false}={}){
  const s=validateScope(scope);
  const json=(command,args)=>{
   const r=run(command,args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],windowsHide:true,timeout:20000,maxBuffer:2*1024*1024});
@@ -105,8 +123,11 @@ export function queryTargetQuality(scope,{run=spawnSync,codacyEntry}={}){
    const query=()=>json(process.execPath,[codacyEntry,'pull-request','gh',owner,name,String(s.number),'--output','json','--no-update-notifier']);
    const a=normalizeCodacy(query(),s,pr.head.ref);
    if(a.state==='verified'){
+    const detailed=includeDetails?enrichFindings(a,f=>id(f.detailId)?
+      codacyRuleDetails(json(process.execPath,[codacyEntry,'pull-request','gh',owner,name,String(s.number),
+        '--issue',String(f.detailId),'--output','json','--no-update-notifier']),f,s.headSha):{state:'unverified'}):a;
     const b=normalizeCodacy(query(),s,pr.head.ref);
-    result.providers.codacy=JSON.stringify(a)===JSON.stringify(b)?a:unavailable('codacy_analysis_changed');
+    result.providers.codacy=JSON.stringify(a)===JSON.stringify(b)?detailed:unavailable('codacy_analysis_changed');
    }else result.providers.codacy=a;
   }catch{result.providers.codacy=unavailable('codacy_query_unavailable');}
  }
@@ -124,11 +145,13 @@ export function queryTargetQuality(scope,{run=spawnSync,codacyEntry}={}){
    }else{
     const issues=json('sonar',['list','issues','--project',s.sonar.project,'--pull-request',n,'--new-code','--page-size','100','--format','json']);
     const gate=get('/api/qualitygates/project_status?projectKey='+p+'&pullRequest='+n);
-    const after=list();
     const a=normalizeSonar(component,before,issues,gate,s,pr.head.ref);
+    const detailed=includeDetails?enrichFindings(a,f=>sonarRuleDetails(get('/api/rules/show?key='+
+      encodeURIComponent(f.rule)+'&organization='+encodeURIComponent(s.sonar.organization)),f)):a;
+    const after=list();
     const b=normalizeSonar(component,after,issues,gate,s,pr.head.ref);
     const matchAfter=after?.pullRequests?.find(x=>String(x.key)===n);
-    result.providers.sonar=JSON.stringify(a)===JSON.stringify(b)&&prMatch.analysisDate&&prMatch.analysisDate===matchAfter?.analysisDate?a:unavailable('sonar_analysis_changed');
+    result.providers.sonar=JSON.stringify(a)===JSON.stringify(b)&&prMatch.analysisDate&&prMatch.analysisDate===matchAfter?.analysisDate?detailed:unavailable('sonar_analysis_changed');
    }
   }catch{result.providers.sonar=unavailable('sonar_query_unavailable');}
  }
