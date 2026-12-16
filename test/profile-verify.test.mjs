@@ -12,10 +12,10 @@ test('MCP server requires connected result on same line',()=>{
 });
 test('all profile skills must be genuinely discovered',()=>{
  const result=verifyProfile('review',{home:'fake-home',run:(_c,args)=>{
-  if(args[0]==='api' && args.includes('skill.list'))return {status:0,stdout:'{"data":[{"id":"pr-code-review"},{"id":"repository-audit"}]}'};
+  if(args[0]==='api' && args.includes('skill.list'))return {status:0,stdout:'{"data":[{"id":"quality-feedback"},{"id":"pr-code-review"},{"id":"repository-audit"}]}'};
   if(args.includes('config.get'))return {status:0,stdout:JSON.stringify([{
    type:'document',path:join(resolve('target'),'.opencode','opencode.json'),
-   info:{skills:['/tmp/skills'],instructions:['x','y'],mcp:{servers:{}}}
+   info:{skills:['/tmp/skills'],instructions:['x','y','z'],mcp:{servers:{}}}
   }])};
   throw new Error('Unexpected CLI call');
  }});

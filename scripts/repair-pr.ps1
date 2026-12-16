@@ -106,7 +106,7 @@ function Get-Plan([switch]$BeforePublish){
     if($fresh.headRefOid -ne $pr.headRefOid -or $fresh.baseRefOid -ne $pr.baseRefOid -or $fresh.changedFiles -ne $pr.changedFiles -or $files.Count -ne $pr.changedFiles){throw 'Source scope evidence changed'}
     $filesComplete=$true
   }
-  $ci=$null
+  $ci=$null;$quality=@()
   if($filesComplete -and $pr.state -eq 'OPEN' -and !$pr.isDraft -and $pr.headRefOid -eq $state.currentHead -and
      $pr.reviewDecision -notin @('CHANGES_REQUESTED','REVIEW_REQUIRED') -and $pr.mergeStateStatus -in @('CLEAN','UNSTABLE') -and
      $history.Count -lt 2 -and !@($history|Where-Object {$_.headSha -eq $state.currentHead}).Count){
@@ -115,7 +115,18 @@ function Get-Plan([switch]$BeforePublish){
     if($fresh.headRefOid -ne $pr.headRefOid -or $fresh.baseRefOid -ne $pr.baseRefOid -or $fresh.changedFiles -ne $pr.changedFiles -or
        (ConvertTo-Json -InputObject $fresh.statusCheckRollup -Depth 10 -Compress) -ne (ConvertTo-Json -InputObject $pr.statusCheckRollup -Depth 10 -Compress)){throw 'CI evidence changed'}
   }
-  $inputJson=@{pr=$pr;scope=(Get-Scope);evidence=@{reviewComments=$reviews;reviewEvidenceComplete=$true;attempts=$history;changedFiles=$files;changedFilesComplete=$filesComplete;ciEvidence=$ci}}|ConvertTo-Json -Depth 40 -Compress
+  # The current head must pass the same provider after a repair. Read only
+  # maintainer-owned bindings in Git metadata, not PR-supplied configuration.
+  $bindingFile=Join-Path $common 'oc-quality-providers.json'
+  if((Test-Path -LiteralPath $bindingFile) -and $pr.state -eq 'OPEN' -and $pr.headRefOid -eq $state.currentHead){
+    $raw=node (Join-Path $root 'src/quality-feedback.mjs') $pr.headRefOid $bindingFile
+    if($LASTEXITCODE -ne 0){throw 'Quality evidence unavailable'}
+    $quality=@(($raw|ConvertFrom-Json)|ForEach-Object {$_})
+    $fresh=Get-PR
+    if($fresh.headRefOid -ne $pr.headRefOid -or $fresh.baseRefOid -ne $pr.baseRefOid -or
+       (ConvertTo-Json -InputObject $fresh.statusCheckRollup -Depth 10 -Compress) -ne (ConvertTo-Json -InputObject $pr.statusCheckRollup -Depth 10 -Compress)){throw 'Quality evidence changed'}
+  }
+  $inputJson=@{pr=$pr;scope=(Get-Scope);evidence=@{reviewComments=$reviews;reviewEvidenceComplete=$true;attempts=$history;changedFiles=$files;changedFilesComplete=$filesComplete;ciEvidence=$ci;qualityEvidence=$quality}}|ConvertTo-Json -Depth 40 -Compress
   $raw=$inputJson|node (Join-Path $root 'src/pr-repair.mjs')
   if($LASTEXITCODE -ne 0){throw 'Repair planning failed'}
   $raw|ConvertFrom-Json

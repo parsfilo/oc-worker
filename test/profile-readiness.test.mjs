@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {assessProfiles} from '../src/profile-readiness.mjs';
-const evidence={version:1,runtimeVersion:'2.5.1',tools:{git:'verified',node:'verified'},skills:{'repo-assurance':'verified'},mcp:{}};
+const evidence={version:1,runtimeVersion:'2.5.1',tools:{git:'verified',node:'verified'},skills:{'repo-assurance':'verified','quality-feedback':'verified'},mcp:{}};
 test('verified components do not imply model execution',()=>{const p=assessProfiles(evidence).find(x=>x.profile==='developer');assert.equal(p.componentsVerified,true);assert.equal(p.runtimeVersionMatches,true);assert.equal(p.modelExecutionVerified,false);});
 test('missing evidence does not pass',()=>{const p=assessProfiles(evidence).find(x=>x.profile==='ui');assert.equal(p.componentsVerified,false);assert.ok(p.components.some(c=>c.id==='chrome-devtools'&&c.status==='unverified'));});
 test('runtime mismatch is distinct from component readiness',()=>{const p=assessProfiles({...evidence,runtimeVersion:'2.3.0'}).find(x=>x.profile==='developer');assert.equal(p.componentsVerified,true);assert.equal(p.runtimeVersionMatches,false);});
