@@ -34,3 +34,15 @@ test('live progress uses bounded pinned uploads with separate worker completion'
  assert.match(launcher,/-u MULTICA_TOKEN/);
  assert.match(workflow,/if: always\(\) && steps.execute.outcome == 'success'/);
 });
+test('remote runtime and independent acceptance share a pinned Ubuntu runner',()=>{
+ const runtime=readFileSync(new URL('../.github/workflows/runtime-check.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const independent=readFileSync(new URL('../.github/workflows/independent-target-validation.yml',import.meta.url),'utf8').replace(/\r\n/g,'\n');
+ const runner=yaml=>{
+  const match=yaml.match(/^    runs-on: (ubuntu-\d{2}\.\d{2})$/m);
+  assert.ok(match,'Expected an explicit Ubuntu runner version');
+  return match[1];
+ };
+ assert.equal(runner(workflow),'ubuntu-24.04');
+ assert.equal(runner(runtime),runner(workflow));
+ assert.equal(runner(independent),runner(workflow));
+});
