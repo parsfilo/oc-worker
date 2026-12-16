@@ -42,7 +42,7 @@ function Save-Queue {
 function Invoke-Controller($entry,[switch]$Execute){
   $arguments=@('-NoProfile','-NonInteractive','-File',(Join-Path $root 'scripts/repair-pr.ps1'),'-Number',[string]$entry.number,
     '-ExpectedHead',$entry.expectedHead,'-Branch',$entry.branch,'-AllowedPath',$entry.allowedPath,'-WorkspaceId',$WorkspaceId,
-    '-ProjectId',$ProjectId,'-IssueId',$entry.issue,'-Model',$entry.model,'-MaxPolls','1','-PollSeconds','5')
+    '-ProjectId',$ProjectId,'-IssueId',$entry.issue,'-Model',$entry.model,'-AuthorizationExpiresAt',$entry.expiresAt,'-MaxPolls','1','-PollSeconds','5')
   if($Execute){$arguments+=@('-Execute')}
   $output=@(& $psExe @arguments)
   return [pscustomobject]@{code=$LASTEXITCODE;output=$output}
@@ -102,6 +102,14 @@ try{
   if($decision.state -notin @('selected','expired')){Write-Output ('REPAIR_QUEUE_'+$decision.state.ToUpperInvariant()+' '+$decision.reason);exit 0}
   $entry=@($queue.entries|Where-Object {$_.number -eq $decision.number})[0]
   if($decision.state -eq 'expired'){Set-EntryState $entry 'expired';Write-Output ('REPAIR_QUEUE_EXPIRED '+$entry.number);exit 0}
+  # Persist fairness before invoking the controller. If it waits for CI or
+  # capacity without a pending journal, another eligible entry gets a turn.
+  $now=[DateTime]::UtcNow
+  if($now -ge [DateTimeOffset]::Parse($entry.expiresAt,[Globalization.CultureInfo]::InvariantCulture).UtcDateTime){
+    Set-EntryState $entry 'expired';Write-Output ('REPAIR_QUEUE_EXPIRED '+$entry.number);exit 0
+  }
+  $entry|Add-Member -NotePropertyName lastPolledAt -NotePropertyValue $now.ToString('yyyy-MM-ddTHH:mm:ss.fffZ') -Force
+  Save-Queue
   $issue=Read-Issue $entry.issue
   if($issue.id -ne $entry.issueUuid){throw 'Issue identity drift'}
   if($issue.assignee_id -or $issue.status -notin @('backlog','todo','in_progress','in_review')){
@@ -122,12 +130,18 @@ try{
   if($issue.id -ne $entry.issueUuid -or $issue.assignee_id -or $issue.status -notin @('backlog','todo','in_progress','in_review')){
     Set-EntryState $entry 'closed';Write-Output 'REPAIR_QUEUE_ISSUE_CHANGED';exit 0
   }
+  if([DateTimeOffset]::UtcNow -ge [DateTimeOffset]::Parse($entry.expiresAt,[Globalization.CultureInfo]::InvariantCulture)){
+    Set-EntryState $entry 'expired';Write-Output ('REPAIR_QUEUE_EXPIRED '+$entry.number);exit 0
+  }
   $message='PR ready for independent review: https://github.com/'+$repo+'/pull/'+$entry.number+' | exact head '+$head+' | CI/review gate passed. Not merged.'
   multica issue comment add $entry.issue --workspace-id $WorkspaceId --content $message --idempotency-key ('worker-repair-ready-'+$entry.issue+'-'+$head) --output table|Out-Null
   if($LASTEXITCODE -ne 0){throw 'Review notification failed; queue retained'}
   $issue=Read-Issue $entry.issue
   if($issue.id -ne $entry.issueUuid -or $issue.assignee_id -or $issue.status -notin @('backlog','todo','in_progress','in_review')){
     Set-EntryState $entry 'closed';Write-Output 'REPAIR_QUEUE_ISSUE_CHANGED';exit 0
+  }
+  if([DateTimeOffset]::UtcNow -ge [DateTimeOffset]::Parse($entry.expiresAt,[Globalization.CultureInfo]::InvariantCulture)){
+    Set-EntryState $entry 'expired';Write-Output ('REPAIR_QUEUE_EXPIRED '+$entry.number);exit 0
   }
   if($issue.status -ne 'in_review'){
     multica issue status $entry.issue in_review --workspace-id $WorkspaceId --no-start|Out-Null

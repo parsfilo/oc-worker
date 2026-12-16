@@ -20,11 +20,13 @@ export function validateQueue(queue,workspace,project){
       !/^(?:worker|repair)\/[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/.test(e.branch??'')||
       !allowedPath(e.allowedPath)||!issue(e.issue)||!uuid(e.issueUuid)||!states.has(e.state)||
       e.model!=='opencode/deepseek-v4.1-flash-free'||!timestamp(e.createdAt)||!timestamp(e.expiresAt)||
+      (e.lastPolledAt!==undefined&&(!timestamp(e.lastPolledAt)||Date.parse(e.lastPolledAt)<Date.parse(e.createdAt)||Date.parse(e.lastPolledAt)>=Date.parse(e.expiresAt)))||
       Date.parse(e.expiresAt)<=Date.parse(e.createdAt)||Date.parse(e.expiresAt)-Date.parse(e.createdAt)>24*60*60*1000||
       numbers.has(e.number)||issues.has(e.issueUuid))throw new Error('Invalid or duplicate queue entry');
    numbers.add(e.number);issues.add(e.issueUuid);
  }
- if(queue.entries.filter(e=>e.state==='queued').length>4)throw new Error('Repair queue capacity exceeded');
+ const queued=queue.entries.filter(e=>e.state==='queued');
+ if(queued.length>4||new Set(queued.map(e=>e.branch)).size!==queued.length)throw new Error('Repair queue capacity exceeded or duplicate active branch');
  return queue;
 }
 export function selectRepair({queue,workspace,project,journals=[],now}){
@@ -42,6 +44,7 @@ export function selectRepair({queue,workspace,project,journals=[],now}){
    if(live.length)active.push(j);
  }
  const available=queue.entries.filter(e=>e.state==='queued');
+ if(available.some(e=>Date.parse(e.createdAt)>Date.parse(now)||(e.lastPolledAt&&Date.parse(e.lastPolledAt)>Date.parse(now))))throw new Error('Queue clock moved backwards');
  if(active.length>1)return {state:'waiting',reason:'repair_capacity_occupied'};
  if(active.length){
    const j=active[0],e=available.find(x=>x.number===j.number);
@@ -53,7 +56,9 @@ export function selectRepair({queue,workspace,project,journals=[],now}){
  }
  const expired=available.find(e=>Date.parse(e.expiresAt)<=Date.parse(now));
  if(expired)return {state:'expired',number:expired.number,reason:'authorization_expired'};
- const next=available.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.number-b.number)[0];
+ // Unpolled entries first, then least recently served. Pending journals
+ // always retain priority, so rotation never starts a second repair.
+ const next=available.sort((a,b)=>(a.lastPolledAt?Date.parse(a.lastPolledAt):0)-(b.lastPolledAt?Date.parse(b.lastPolledAt):0)||Date.parse(a.createdAt)-Date.parse(b.createdAt)||a.number-b.number)[0];
  return next?{state:'selected',number:next.number,reason:'next_authorized_repair'}:{state:'idle',reason:'no_authorized_repair'};
 }
 export function resumeRepair({queue,workspace,project,journals,now,requested}){

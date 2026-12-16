@@ -7,6 +7,7 @@ param(
   [string]$ProjectId='',
   [string]$IssueId='',
   [string]$Model='opencode/deepseek-v4.1-flash-free',
+  [string]$AuthorizationExpiresAt='',
   [switch]$Execute,
   [ValidateRange(1,150)][int]$MaxPolls=90,
   [ValidateRange(5,60)][int]$PollSeconds=10
@@ -35,6 +36,23 @@ function Save-State {
     [IO.File]::WriteAllText($tmp,($state|ConvertTo-Json -Depth 25 -Compress),[Text.UTF8Encoding]::new($false))
     if(Test-Path -LiteralPath $journal){[IO.File]::Replace($tmp,$journal,$journal+'.previous')}else{[IO.File]::Move($tmp,$journal)}
   }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force}}
+}
+function Assert-Authorization {
+  if(!$AuthorizationExpiresAt){return}
+  $deadline=[DateTimeOffset]::MinValue
+  if($AuthorizationExpiresAt -notmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$' -or
+    ![DateTimeOffset]::TryParseExact($AuthorizationExpiresAt,'yyyy-MM-ddTHH:mm:ss.fffZ',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeUniversal,[ref]$deadline)){throw 'Invalid authorization expiry'}
+  if([DateTimeOffset]::UtcNow -ge $deadline){throw 'Repair authorization expired; journal retained'}
+}
+function Test-HostedCapacity {
+  # Advisory admission guard for this repository. Never cancel or replace an
+  # existing run; a concurrent external manual dispatch remains possible.
+  foreach($status in @('queued','in_progress','waiting','requested','pending')){
+    $result=Invoke-Json 'gh' @('api',('repos/'+$repo+'/actions/workflows/remote-worker.yml/runs?status='+$status+'&per_page=1'),'--jq','{total_count}')
+    if($null -eq $result.total_count -or ($result.total_count -isnot [int] -and $result.total_count -isnot [long]) -or $result.total_count -lt 0){throw 'Hosted capacity evidence unavailable'}
+    if($result.total_count -gt 0){return $false}
+  }
+  return $true
 }
 function Get-PR {
   Invoke-Json 'gh' @('pr','view',[string]$Number,'-R',$repo,'--json','number,state,isDraft,headRefOid,headRefName,baseRefName,baseRefOid,changedFiles,headRepository,headRepositoryOwner,isCrossRepository,author,mergeStateStatus,reviewDecision,statusCheckRollup,comments,url')
@@ -153,7 +171,9 @@ function Publish-Prepared($attempt){
   $raw=@(git -C $root diff --raw --no-abbrev $attempt.headSha $attempt.newHead --)
   if($LASTEXITCODE -ne 0 -or $raw.Count -ne 1 -or $raw[0] -notmatch ('^:100644 100644 [a-f0-9]{40} [a-f0-9]{40} M\s+'+[regex]::Escape($AllowedPath)+'$')){throw 'Prepared commit path mismatch'}
   Assert-FreshPublication $attempt
+  Assert-Authorization
   $attempt.pushCount=[int]$attempt.pushCount+1;$attempt.pushOutcome='in_flight';Save-State
+  Assert-Authorization
   $raw=node (Join-Path $root 'src/git-publication.mjs') $root $Branch $attempt.headSha $attempt.newHead
   $code=$LASTEXITCODE
   if($code -ne 0){$attempt.pushOutcome='local_process';Save-State;throw 'Publication preflight rejected'}
@@ -263,6 +283,7 @@ try{
   }else{
     $state=[pscustomobject]@{version=1;repository=$repo;number=$Number;initialHead=$ExpectedHead;currentHead=$ExpectedHead;branch=$Branch;allowedPath=$AllowedPath;model=$Model;issue=$IssueId;workspace=$WorkspaceId;project=$ProjectId;attempts=@()}
   }
+  Assert-Authorization
   if(!$Execute){Get-Plan|ConvertTo-Json -Depth 15 -Compress;exit 0}
   if($WorkspaceId -notmatch '^[a-f0-9-]{36}$' -or $ProjectId -notmatch '^[a-f0-9-]{36}$' -or $IssueId -notmatch '^[A-Z][A-Z0-9]+-[1-9][0-9]*$'){throw 'Explicit Multica issue scope required'}
   $issue=Invoke-Json 'multica' @('issue','get',$IssueId,'--workspace-id',$WorkspaceId,'--output','json')
@@ -276,6 +297,7 @@ try{
   git -C $root fetch origin main | Out-Null
   if($LASTEXITCODE -ne 0 -or (git -C $root rev-parse HEAD).Trim() -ne (git -C $root rev-parse origin/main).Trim()){throw 'Controller must be synchronized to main'}
   for($poll=0;$poll -lt $MaxPolls;$poll++){
+    Assert-Authorization
     $pr=Get-PR
     $pending=@($state.attempts|Where-Object {$_.phase -in @('intent','running','publishing')})
     if($pending.Count -gt 1){throw 'Multiple pending attempts'}
@@ -318,9 +340,16 @@ try{
     if($LASTEXITCODE -ne 0){throw 'Workflow revision unavailable'}
     $workflowSha=(git -C $root rev-parse origin/main).Trim()
     if($workflowSha -ne (git -C $root rev-parse HEAD).Trim()){throw 'Controller must be synchronized to main'}
+    if(!(Test-HostedCapacity)){
+      Write-Output 'REPAIR_HOSTED_CAPACITY_WAITING'
+      if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds}
+      continue
+    }
     if((Get-PR).headRefOid -ne $state.currentHead){throw 'Head drift before dispatch'}
+    Assert-Authorization
     $attempt=[pscustomobject]@{headSha=$state.currentHead;phase='intent';workflowSha=$workflowSha;runId='';newHead='';bound=$false;plan=$plan;dispatchKey=('repair-'+[guid]::NewGuid().ToString('N'));dispatchedAt=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')}
     $state.attempts=@($state.attempts)+@($attempt);Save-State
+    Assert-Authorization
     $output=gh workflow run remote-worker.yml -R $repo --ref main -f mode=task -f profile=developer -f ('target_repository='+$repo) -f ('target_sha='+$state.currentHead) -f ('model='+$Model) -f ('prompt='+$plan.prompt) -f ('dispatch_key='+$attempt.dispatchKey)
     $dispatchExit=$LASTEXITCODE
     $url=($output|Out-String).Trim()

@@ -19,7 +19,7 @@ test('only explicit, valid local queue entries may be selected',()=>{
  assert.throws(()=>validateQueue(queue,'44444444-4444-4444-4444-444444444444',project));
 });
 test('pending journal is resumed instead of dispatching another task',()=>{
- const other={...entry,number:11,issue:'OASL-25',issueUuid:'44444444-4444-4444-4444-444444444444'};
+ const other={...entry,number:11,branch:'repair/other',issue:'OASL-25',issueUuid:'44444444-4444-4444-4444-444444444444'};
  const q={...queue,entries:[other,entry]};
  assert.deepEqual(selectRepair({...input,queue:q,journals:[journal]}),{state:'selected',number:10,reason:'resume_pending_repair'});
  assert.equal(selectRepair({...input,journals:[{...journal,number:99}]}).reason,'unregistered_pending_repair');
@@ -71,4 +71,27 @@ test('dispatch binding failures retain the already recorded run for the next tic
  const controller=readFileSync(new URL('../scripts/repair-pr.ps1',import.meta.url),'utf8');
  assert.match(controller,/phase='running';Save-State\s+\/\*|phase='running';Save-State\s+#/);
  assert.match(controller,/catch\{Write-Output \('REPAIR_BIND_PENDING/);
+});
+
+test('waiting entries rotate fairly while a pending journal retains exclusive priority',()=>{
+ const other={...entry,number:11,branch:'repair/other',issue:'OASL-25',issueUuid:'44444444-4444-4444-4444-444444444444'};
+ const first={...entry,lastPolledAt:'2026-12-16T00:00:30.000Z'};
+ const q={...queue,entries:[first,other]};
+ assert.deepEqual(selectRepair({...input,queue:q}),{state:'selected',number:11,reason:'next_authorized_repair'});
+ const rotated={...q,entries:[first,{...other,lastPolledAt:'2026-12-16T00:00:50.000Z'}]};
+ assert.equal(selectRepair({...input,queue:rotated}).number,10);
+ assert.equal(selectRepair({...input,queue:q,journals:[journal]}).number,10);
+ assert.throws(()=>validateQueue({...q,entries:[first,{...other,branch:first.branch}]},workspace,project));
+ for(const lastPolledAt of ['bad','2026-12-15T23:59:59.000Z',expiresAt])assert.throws(()=>validateQueue({...queue,entries:[{...entry,lastPolledAt}]},workspace,project));
+ assert.throws(()=>selectRepair({...input,queue:{...queue,entries:[{...entry,lastPolledAt:'2026-12-16T00:02:00.000Z'}]}}));
+});
+test('queue passes deadline and persists fairness before controller execution',()=>{
+ const queueScript=readFileSync(new URL('../scripts/repair-queue.ps1',import.meta.url),'utf8');
+ const controller=readFileSync(new URL('../scripts/repair-pr.ps1',import.meta.url),'utf8');
+ assert.match(queueScript,/'-AuthorizationExpiresAt',\$entry\.expiresAt/);
+ assert.match(queueScript,/lastPolledAt[^\n]+\n  Save-Queue\s+\$issue=Read-Issue/);
+ assert.match(controller,/Assert-Authorization\s+\$output=gh workflow run/);
+ assert.match(controller,/Assert-Authorization\s+\$raw=node .*git-publication\.mjs/);
+ assert.match(controller,/if\(!\(Test-HostedCapacity\)\)/);
+ assert.match(controller,/'queued','in_progress','waiting','requested','pending'/);
 });
