@@ -27,3 +27,17 @@ test('rejects unexpected own request keys even when non-enumerable or symbols',(
  const symbol={...valid,[Symbol('unexpected')]:true};
  assert.throws(()=>validateRequest(symbol));
 });
+
+test('rejects accessor properties without invoking their getters',()=>{
+ for(const field of ['version','id','task']){
+  let reads=0;
+  const input={...valid};
+  Object.defineProperty(input,field,{enumerable:true,get(){reads++;return valid[field];}});
+  assert.throws(()=>validateRequest(input),{name:'TypeError'});
+  assert.equal(reads,0);
+ }
+});
+test('accepts own data properties without invoking inherited accessors',()=>{
+ const input=Object.assign(Object.create(null),valid);
+ assert.deepEqual(validateRequest(input),valid);
+});
