@@ -28,7 +28,10 @@ $expectedSha=$dispatchParts[1]
 $mode=$dispatchParts[2]
 if($expectedSha -notmatch '^[a-f0-9]{40}$'){throw 'Invalid dispatch SHA'}
 $seen=[System.Collections.Generic.HashSet[string]]::new()
-foreach($comment in $comments){if($comment.content.Trim().EndsWith($runUrl) -and $comment.content -match '^\[worker telemetry\] ([a-zA-Z0-9.:_-]+) '){[void]$seen.Add($Matches[1])}}
+$seenInput=@{comments=@($comments|Where-Object {$_.content -is [string] -and $_.content.StartsWith('[worker telemetry] ') -and $_.content.TrimEnd().EndsWith($runUrl)}|ForEach-Object {@{content=[string]$_.content}});runUrl=$runUrl}|ConvertTo-Json -Depth 5 -Compress
+$seenRaw=$seenInput|node (Join-Path $root 'src/workflow-observation.mjs') seen
+if($LASTEXITCODE -ne 0){throw 'Observation history rejected'}
+foreach($key in @((ConvertFrom-Json -InputObject ($seenRaw|Out-String))|ForEach-Object {$_})){if($key){[void]$seen.Add([string]$key)}}
 function Publish([string]$key,[string]$body){
   if($seen.Contains($key)){return}
   $msg='[worker telemetry] '+$key+' '+$body
@@ -72,38 +75,40 @@ for($i=0;$i -lt $MaxPolls;$i++){
   $run=gh run view $RunId -R $repo --json 'databaseId,workflowName,event,headSha,status,conclusion,jobs,url,attempt' | ConvertFrom-Json
   if($LASTEXITCODE -ne 0 -or [string]$run.databaseId -ne $RunId -or $run.workflowName -ne 'Remote worker' -or $run.event -ne 'workflow_dispatch' -or $run.headSha -ne $expectedSha -or $run.url -ne $runUrl){throw 'Untrusted run'}
   try{Observe-LiveProgress $run}catch{Write-Warning ('Progress observation failed: '+$_.Exception.GetType().Name)}
-  $stepCount=0
-  foreach($job in @($run.jobs)){
-    foreach($step in @($job.steps)){
-      if($step.status -eq 'pending' -or !$step.name -or $step.number -lt 1 -or $step.name -match '^Live progress [0-9]+$'){continue}
-      $stepCount++
-      if($stepCount -gt 35){throw 'Unexpected step count'}
-      $key='step-'+$job.databaseId+'-'+$step.number+'-'+$step.status
-      $cleanName=([string]$step.name -replace '[^a-zA-Z0-9 ._:/-]','').Trim()
-      if($cleanName.Length -gt 100){$cleanName=$cleanName.Substring(0,100)}
-      $at=if($step.status -eq 'completed'){$step.completedAt}else{$step.startedAt}
-      $phase='status='+$step.status+' conclusion='+$step.conclusion+' time='+$at+' | '+$cleanName+' | '+$runUrl
-      Publish $key $phase
-    }
+  # Batch all unseen workflow states into one idempotent comment. Actual agent
+  # events were delivered first, and remain separate chronological deltas.
+  $batchInput=@{run=$run;seen=@($seen|ForEach-Object {$_})}|ConvertTo-Json -Depth 20 -Compress
+  $batchRaw=$batchInput|node (Join-Path $root 'src/workflow-observation.mjs')
+  if($LASTEXITCODE -ne 0){throw 'Workflow summary rejected'}
+  $batch=$batchRaw|ConvertFrom-Json
+  if($null -ne $batch){
+    Publish $batch.key ($batch.message+' | '+$runUrl)
+    foreach($key in $batch.covered){[void]$seen.Add([string]$key)}
   }
   if($run.status -eq 'completed'){
     Publish 'terminal' ('status=completed conclusion='+$run.conclusion+' | '+$runUrl)
-    $traceDir=Join-Path $env:TEMP ('worker-trace-'+$RunId+'-'+[guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $traceDir | Out-Null
-    try {
-      gh run download $RunId -R $repo -n ('worker-result-'+$RunId) -D $traceDir 2>$null | Out-Null
-      if($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $traceDir 'events.jsonl'))){
-        $summaryRaw=node (Join-Path $root 'src/trace-summary.mjs') $traceDir 2>$null
-        if($LASTEXITCODE -eq 0){
-          $summary=$summaryRaw | ConvertFrom-Json
-          $details=(@($summary.timeline) -join '; ')
-          Publish 'agent_trace' ('model='+$summary.model+' outcome='+$summary.status+' steps='+$summary.steps+' toolEvents='+$summary.toolEvents+' textEvents='+$summary.textEvents+' | '+$details+' | '+$runUrl)
+    if(!$seen.Contains('agent_trace')){
+      $traceDir=Join-Path $env:TEMP ('worker-trace-'+$RunId+'-'+[guid]::NewGuid().ToString('N'))
+      New-Item -ItemType Directory -Path $traceDir | Out-Null
+      try {
+        gh run download $RunId -R $repo -n ('worker-result-'+$RunId) -D $traceDir 2>$null | Out-Null
+        if($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $traceDir 'events.jsonl'))){
+          $summaryRaw=node (Join-Path $root 'src/trace-summary.mjs') $traceDir 2>$null
+          if($LASTEXITCODE -eq 0){
+            $summary=$summaryRaw | ConvertFrom-Json
+            $details=(@($summary.timeline) -join '; ')
+            Publish 'agent_trace' ('model='+$summary.model+' outcome='+$summary.status+' steps='+$summary.steps+' toolEvents='+$summary.toolEvents+' textEvents='+$summary.textEvents+' | '+$details+' | '+$runUrl)
+          }
         }
-      }
-    }finally{Remove-Item -LiteralPath $traceDir -Recurse -Force -ErrorAction SilentlyContinue}
+      }finally{Remove-Item -LiteralPath $traceDir -Recurse -Force -ErrorAction SilentlyContinue}
+    }
     if($run.conclusion -eq 'success'){
-      & (Join-Path $root 'scripts/worker-controller.ps1') -Operation complete -WorkspaceId $WorkspaceId -ProjectId $ProjectId -IssueId $IssueId -RunId $RunId
-      if(!$?){throw 'Receipt reconciliation failed'}
+      if(!$seen.Contains('receipt_verified')){
+        # Receipt verification does not mean the task or PR is complete.
+        & (Join-Path $root 'scripts/worker-controller.ps1') -Operation complete -WorkspaceId $WorkspaceId -ProjectId $ProjectId -IssueId $IssueId -RunId $RunId
+        if(!$? -or $LASTEXITCODE -ne 0){throw 'Receipt reconciliation failed'}
+        Publish 'receipt_verified' ('Worker receipt reconciled; task publication and final review remain independent. '+$runUrl)
+      }
     }else{
       $linkParts=$link[0].content -split ' \| '
       $candidateFound=$false

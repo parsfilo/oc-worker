@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory=$true)][string]$WorkspaceId,
   [Parameter(Mandatory=$true)][string]$ProjectId,
-  [ValidateRange(1,20)][int]$MaxObservations=8
+  [ValidateRange(1,20)][int]$MaxObservations=8,
+  [switch]$ObservationOnly
 )
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
@@ -13,7 +14,7 @@ try{
   # The trusted repair queue is opt-in and stored outside the tracked checkout.
   # Run one bounded tick in a child so its exit code cannot terminate observation.
   $repairError=$false
-  if(Test-Path -LiteralPath (Join-Path $root 'scripts/repair-queue.ps1')){
+  if(!$ObservationOnly -and (Test-Path -LiteralPath (Join-Path $root 'scripts/repair-queue.ps1'))){
     $psExe=Join-Path $PSHOME 'powershell.exe'
     if(!(Test-Path -LiteralPath $psExe)){$psExe=(Get-Process -Id $PID).Path}
     & $psExe -NoProfile -NonInteractive -File (Join-Path $root 'scripts/repair-queue.ps1') -Operation tick -WorkspaceId $WorkspaceId -ProjectId $ProjectId
@@ -48,10 +49,16 @@ try{
     })
     if(!$runs.Count){continue}
     $runId=[string](($runs|Measure-Object -Maximum).Maximum)
-    # Only skip a terminal failure that belongs to this exact run.
-    $url='https://github.com/parsfilo/oc-worker/actions/runs/'+$runId
-    if(@($comments|Where-Object {$_.content.Trim().EndsWith($url) -and $_.content -match '^\[worker telemetry\] terminal '}).Count -and
-       @($comments|Where-Object {$_.content.Trim().EndsWith($url) -and $_.content -match '^\[worker telemetry\] (patch_candidate|failure) '}).Count){continue}
+    # Only skip reconciled terminal observations for this exact run. If a
+    # successful non-bootstrap trace was temporarily unavailable, try it again.
+    $url='https://github.com/'+$repo+'/actions/runs/'+$runId
+    $terminalComments=@($comments|Where-Object {$_.content.Trim().EndsWith($url) -and $_.content -match '^\[worker telemetry\] '})
+    $terminal=@($terminalComments|Where-Object {$_.content -match '^\[worker telemetry\] terminal '}).Count
+    $failed=@($terminalComments|Where-Object {$_.content -match '^\[worker telemetry\] (patch_candidate|failure) '}).Count
+    $receipt=@($terminalComments|Where-Object {$_.content -match '^\[worker telemetry\] receipt_verified '}).Count
+    $trace=@($terminalComments|Where-Object {$_.content -match '^\[worker telemetry\] agent_trace '}).Count
+    $bootstrap=@($links|Where-Object {$_.content.StartsWith('Worker dispatch: '+$url+' |') -and ($_.content -split ' \| ')[2] -eq 'bootstrap'}).Count
+    if($terminal -and ($failed -or ($receipt -and ($trace -or $bootstrap)))){continue}
     try{
       & (Join-Path $root 'scripts/observe-worker.ps1') -WorkspaceId $WorkspaceId -ProjectId $ProjectId -IssueId $issue.identifier -RunId $runId
       if(!$?){throw 'Observation returned failure'}

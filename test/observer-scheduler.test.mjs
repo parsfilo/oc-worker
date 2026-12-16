@@ -16,7 +16,13 @@ test('observer only watches existing worker dispatches',()=>{
 });
 test('live deltas take precedence over workflow status comments',()=>{
  const observer=readFileSync(new URL('../scripts/observe-worker.ps1',import.meta.url),'utf8');
- assert.ok(observer.indexOf('try{Observe-LiveProgress $run}')<observer.indexOf('$stepCount=0'));
- assert.match(observer,/\^Live progress \[0-9\]\+\$/);
- assert.match(observer,/\.EndsWith\(\$runUrl\)/);
+ assert.ok(observer.indexOf('try{Observe-LiveProgress $run}')<observer.indexOf('$batchInput='));
+ assert.match(observer,/workflow-observation\.mjs/);
+ assert.match(observer,/receipt_verified/);
+});
+
+test('observation-only mode lets the existing repair mutex protect an independent scheduler',()=>{
+ assert.match(script,/\[switch\]\$ObservationOnly/);
+ assert.match(script,/if\(!\$ObservationOnly -and/);
+ assert.match(script,/receipt_verified/);
 });
