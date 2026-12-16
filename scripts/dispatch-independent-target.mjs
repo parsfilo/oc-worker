@@ -6,6 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {collectCandidate} from './prepare-target-candidate.mjs';
 import {validateTargetAuthorization} from '../src/target-candidate.mjs';
 import {coordinateIndependentDispatch} from '../src/independent-dispatch.mjs';
+import {claimIndependentDispatch} from '../src/dispatch-claim.mjs';
 
 const reject=()=>{throw Error('Independent dispatch controller rejected');};
 const worker='parsfilo/oc-worker',workflow='independent-target-validation.yml';
@@ -89,6 +90,10 @@ export async function runIndependentDispatchCli(args){
   getRunMetadata:id=>api('repos/'+worker+'/actions/runs/'+id,workerToken),delay,
   submit:async request=>{
    persistPlan(outputDirectory,plan);
+   // Claim this correlation key atomically before any remote workflow write.
+   // Never automatically clear it after an ambiguous/failed submission.
+   claimIndependentDispatch({key:request.expectedKey,
+    planSha256:plan.planSha256,workflowSha:request.expectedWorkflowSha});
    // JSON over stdin, never shell interpolation and never credentials
    // inside workflow inputs. The authorization is a public scope record.
    gh(['workflow','run',request.workflow,'--repo','github.com/'+worker,
