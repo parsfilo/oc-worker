@@ -131,7 +131,8 @@ test('quality dispatch uses exact correlation and collection is not a publicatio
  assert.match(cli,/verifyTargetIdentity\(a,before\)/);
  assert.match(cli,/collectVerifiedModelEvidence\(a,/);
  assert.doesNotMatch(cli,/gh\(\['run','download'/);
- assert.match(cli,/observeIdentity:\(\)=>identity\(a\)/);
+ assert.match(cli,/observeIdentity:\(\)=>identity\(a,ghToken\)/);
+ assert.match(cli,/GH_TOKEN:token/);
  assert.doesNotMatch(cli,/['"]push['"]|commit-tree|publishCommit/);
 });
 test('accepts scoped Next.js route-group and dynamic route paths but never arbitrary globs',t=>{
