@@ -2,6 +2,7 @@ import {readFileSync,statSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {discoverSonarProjects,verifiedCodacyRepository,validRoot} from './quality-discovery.mjs';
 
 const sha=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s);
 const id=n=>Number.isSafeInteger(n)&&n>0;
@@ -10,13 +11,31 @@ const pathOk=p=>typeof p==='string'&&p.length<=240&&!p.includes('\\')&&!p.starts
 const exact=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).every(k=>keys.includes(k));
 const fail=()=>{throw Error('Target quality scope or evidence rejected');};
 const unavailable=reason=>({state:'unverified',reason,findings:[]});
+function validProject(p){
+ return exact(p,['project','organization','root'])&&token(p.project)&&token(p.organization)&&
+  (p.root===undefined||validRoot(p.root));
+}
+function validSonar(s){
+ if(s===null||s==='discover')return true;
+ if(!Array.isArray(s))return validProject(s);
+ return s.length>=1&&s.length<=4&&s.every(validProject)&&new Set(s.map(p=>p.project)).size===s.length;
+}
+export function aggregateSonar(projects,results){
+ const summaries=projects.map((p,i)=>({project:p.project,organization:p.organization,root:p.root??'',
+  state:results[i].state,...(results[i].state==='verified'?{gate:results[i].gate}:{reason:results[i].reason})}));
+ if(results.some(r=>r.state!=='verified'))return {...unavailable('sonar_projects_incomplete'),projects:summaries};
+ if(results.some(r=>r.revision!==results[0].revision))return {...unavailable('sonar_projects_incomplete'),projects:summaries};
+ const f=results.flatMap((r,i)=>r.gate==='fail'?r.findings.map(x=>({...x,project:projects[i].project})):[]);
+ if(f.length>100)return {...unavailable('sonar_projects_incomplete'),projects:summaries};
+ return {state:'verified',revision:results[0].revision,gate:results.every(r=>r.gate==='pass')?'pass':'fail',findings:f,projects:summaries};
+}
 export function validateScope(s){
  if(!exact(s,['repository','repositoryId','account','number','headSha','baseBranch','paths','sonar','codacy'])||
    typeof s.repository!=='string'||!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(s.repository)||
    s.repository.split('/')[0]!==s.account||!id(s.repositoryId)||!id(s.number)||!sha(s.headSha)||
    typeof s.baseBranch!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(s.baseBranch)||
    !Array.isArray(s.paths)||s.paths.length<1||s.paths.length>20||!s.paths.every(pathOk)||new Set(s.paths).size!==s.paths.length||
-   typeof s.codacy!=='boolean'||!(s.sonar===null||exact(s.sonar,['project','organization'])&&token(s.sonar.project)&&token(s.sonar.organization)))fail();
+   !(typeof s.codacy==='boolean'||s.codacy==='discover')||!validSonar(s.sonar))fail();
  return s;
 }
 function samePr(p,s){
@@ -66,7 +85,7 @@ export function normalizeCodacy(response,s,branch){
 }
 export function normalizeSonar(component,prList,response,gate,s,branch){
  const c=component?.component;
- if(c?.key!==s.sonar.project||c.organization!==s.sonar.organization||c.name!==s.repository.split('/')[1]||c.qualifier!=='TRK')
+ if(c?.key!==s.sonar.project||c.organization!==s.sonar.organization||c.qualifier!=='TRK')
   return unavailable('sonar_project_unverified');
  const prs=prList?.pullRequests;
  if(!Array.isArray(prs))return unavailable('sonar_pr_inventory_unavailable');
@@ -79,7 +98,7 @@ export function normalizeSonar(component,prList,response,gate,s,branch){
    !['OK','ERROR'].includes(gate?.projectStatus?.status)||matches[0].status?.qualityGateStatus!==gate.projectStatus.status)return unavailable('sonar_incomplete_analysis');
  const prefix=s.sonar.project+':';
  const f=findings(response.issues,s,x=>({
-   id:x?.key,path:typeof x?.component==='string'&&x.component.startsWith(prefix)?x.component.slice(prefix.length):null,
+   id:x?.key,path:typeof x?.component==='string'&&x.component.startsWith(prefix)?(s.sonar.root?s.sonar.root+'/':'')+x.component.slice(prefix.length):null,
    line:x?.line??x?.textRange?.startLine,rule:x?.rule,severity:x?.severity
  }));
  if(!f)return unavailable('sonar_finding_schema_or_scope_unverified');
@@ -110,7 +129,7 @@ export function queryTargetQuality(scope,{run=spawnSync,codacyEntry,includeDetai
   if(r.error||r.status!==0)throw Error('Quality query unavailable');
   return JSON.parse(r.stdout);
  };
- const gh=path=>json('gh',['api',path]);
+ const gh=(path,...args)=>json('gh',['api',path,...args]);
  const endpoint='repos/'+s.repository;
  verifyRepository(gh(endpoint),gh('user'),s);
  const pr=gh(endpoint+'/pulls/'+s.number);
@@ -120,6 +139,7 @@ export function queryTargetQuality(scope,{run=spawnSync,codacyEntry,includeDetai
   try{
    if(typeof codacyEntry!=='string'||!codacyEntry)throw Error('Trusted Codacy CLI unavailable');
    const [owner,name]=s.repository.split('/');
+   if(s.codacy==='discover'&&!verifiedCodacyRepository(json(process.execPath,[codacyEntry,'repository','gh',owner,name,'--output','json','--no-update-notifier']),s.repository,s.account))throw Error('Codacy repository unverified');
    const query=()=>json(process.execPath,[codacyEntry,'pull-request','gh',owner,name,String(s.number),'--output','json','--no-update-notifier']);
    const a=normalizeCodacy(query(),s,pr.head.ref);
    if(a.state==='verified'){
@@ -131,7 +151,7 @@ export function queryTargetQuality(scope,{run=spawnSync,codacyEntry,includeDetai
    }else result.providers.codacy=a;
   }catch{result.providers.codacy=unavailable('codacy_query_unavailable');}
  }
- if(s.sonar){
+ function querySonar(s){
   try{
    const p=encodeURIComponent(s.sonar.project),n=String(s.number);
    const get=path=>json('sonar',['api','get',path]);
@@ -141,7 +161,7 @@ export function queryTargetQuality(scope,{run=spawnSync,codacyEntry,includeDetai
    const prMatch=before?.pullRequests?.find(x=>String(x.key)===n&&x.branch===pr.head.ref&&x.base===s.baseBranch);
    // Avoid querying stale/absent analysis or presenting an empty result as clean.
    if(!prMatch||prMatch.commit?.sha!==s.headSha||prMatch.url!=='https://github.com/'+s.repository+'/pull/'+s.number){
-    result.providers.sonar=normalizeSonar(component,before,null,null,s,pr.head.ref);
+    return normalizeSonar(component,before,null,null,s,pr.head.ref);
    }else{
     const issues=json('sonar',['list','issues','--project',s.sonar.project,'--pull-request',n,'--new-code','--page-size','100','--format','json']);
     const gate=get('/api/qualitygates/project_status?projectKey='+p+'&pullRequest='+n);
@@ -151,9 +171,17 @@ export function queryTargetQuality(scope,{run=spawnSync,codacyEntry,includeDetai
     const after=list();
     const b=normalizeSonar(component,after,issues,gate,s,pr.head.ref);
     const matchAfter=after?.pullRequests?.find(x=>String(x.key)===n);
-    result.providers.sonar=JSON.stringify(a)===JSON.stringify(b)&&prMatch.analysisDate&&prMatch.analysisDate===matchAfter?.analysisDate?detailed:unavailable('sonar_analysis_changed');
+    return JSON.stringify(a)===JSON.stringify(b)&&prMatch.analysisDate&&prMatch.analysisDate===matchAfter?.analysisDate?detailed:unavailable('sonar_analysis_changed');
    }
-  }catch{result.providers.sonar=unavailable('sonar_query_unavailable');}
+  }catch{return unavailable('sonar_query_unavailable');}
+ }
+ if(s.sonar){
+  if(s.sonar==='discover'||Array.isArray(s.sonar)){
+   let projects=null;
+   try{projects=s.sonar==='discover'?discoverSonarProjects({repository:s.repository,baseSha:pr.base.sha,gh}):s.sonar;}catch{}
+   if(!projects?.length)result.providers.sonar=unavailable('sonar_discovery_unverified');
+   else result.providers.sonar=aggregateSonar(projects,projects.map(sonar=>querySonar({...s,sonar})));
+  }else result.providers.sonar=querySonar(s);
  }
  const fresh=gh(endpoint+'/pulls/'+s.number);
  if(!samePr(fresh,s)||fresh.head.ref!==pr.head.ref||fresh.base.sha!==pr.base.sha)fail();

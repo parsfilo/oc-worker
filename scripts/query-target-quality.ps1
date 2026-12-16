@@ -13,7 +13,7 @@ $scope=(Resolve-Path -LiteralPath $ScopeFile).Path
 if((Get-Item -LiteralPath $scope).Length -gt 8192){throw 'Scope too large'}
 $entry=''
 $spec=Get-Content -Raw -Encoding UTF8 -LiteralPath $scope|ConvertFrom-Json
-if($spec.codacy -eq $true){
+if($spec.codacy -eq $true -or $spec.codacy -ceq 'discover'){
   # Resolve the existing trusted global installation. Do not install or
   # run a target project's npm scripts, cmd wrapper, or arbitrary entrypoint.
   $globalRoot=(npm root -g).Trim()

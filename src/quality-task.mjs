@@ -32,15 +32,16 @@ export function prepareQualityTask(scope,evidence){
   if(!p.findings.length)unresolved=true;
   for(const f of p.findings){
    if(!safe(f.id)||!safe(f.rule)||!safe(f.severity)||!positive(f.line)||!s.paths.includes(f.path)||
-      seen.has(provider+':'+f.id))fail();
-   seen.add(provider+':'+f.id);paths.add(f.path);
+      (f.project!==undefined&&(provider!=='sonar'||!safe(f.project)||!Array.isArray(p.projects)||!p.projects.some(q=>q.project===f.project&&q.state==='verified'&&q.gate==='fail')))||
+      seen.has(provider+':'+(f.project??'')+':'+f.id))fail();
+   seen.add(provider+':'+(f.project??'')+':'+f.id);paths.add(f.path);
    const d=f.details;
    let metadata='';
    if(d?.state==='verified'){
     if(!safe(d.category)||!safe(d.rule)||d.rule!==f.rule)fail();
     metadata=' category='+d.category;
    }
-   lines.push(provider+' '+f.path+':'+f.line+' rule='+f.rule+' severity='+f.severity+metadata);
+   lines.push(provider+(f.project?' ['+f.project+']':'')+' '+f.path+':'+f.line+' rule='+f.rule+' severity='+f.severity+metadata);
   }
  }
  if(!seen.size)return {state:unresolved?'requires_review':'no_actionable_findings',repository:s.repository,headSha:s.headSha};
