@@ -101,6 +101,37 @@ function Bind-Run($attempt){
   if($LASTEXITCODE -ne 0){throw 'Run binding failed; journal retained'}
   $attempt.bound=$true;Save-State
 }
+function Get-PublicationAction($attempt,$remoteHead,$prHead){
+  $inputJson=@{phase=$attempt.phase;oldHead=$attempt.headSha;newHead=$attempt.newHead;remoteHead=$remoteHead;prHead=$prHead;pushCount=$attempt.pushCount;pushOutcome=$attempt.pushOutcome}|ConvertTo-Json -Compress
+  $action=$inputJson|node (Join-Path $root 'src/git-publication.mjs') decide
+  if($LASTEXITCODE -ne 0){throw 'Publication decision rejected'}
+  return [string]($action|ConvertFrom-Json)
+}
+function Assert-FreshPublication($attempt){
+  $fresh=Get-Plan -BeforePublish
+  if($fresh.state -ne 'dispatch' -or $fresh.prompt -ne $attempt.plan.prompt -or
+     (ConvertTo-Json -InputObject $fresh.sourceProof -Depth 8 -Compress) -ne (ConvertTo-Json -InputObject $attempt.plan.sourceProof -Depth 8 -Compress) -or
+     (ConvertTo-Json -InputObject $fresh.checks -Depth 8 -Compress) -ne (ConvertTo-Json -InputObject $attempt.plan.checks -Depth 8 -Compress) -or
+     (ConvertTo-Json -InputObject $fresh.findings -Depth 8 -Compress) -ne (ConvertTo-Json -InputObject $attempt.plan.findings -Depth 8 -Compress)){throw 'Repair evidence changed; review before publishing'}
+}
+function Publish-Prepared($attempt){
+  if($attempt.phase -ne 'publishing' -or $attempt.headSha -ne $state.currentHead -or $attempt.newHead -notmatch '^[a-f0-9]{40}$' -or
+     $attempt.pushCount -notin @(0,1)){throw 'Invalid prepared publication'}
+  if((git -C $root rev-list --parents -n 1 $attempt.newHead).Trim() -ne ($attempt.newHead+' '+$attempt.headSha)){throw 'Prepared commit parent mismatch'}
+  $raw=@(git -C $root diff --raw --no-abbrev $attempt.headSha $attempt.newHead --)
+  if($LASTEXITCODE -ne 0 -or $raw.Count -ne 1 -or $raw[0] -notmatch ('^:100644 100644 [a-f0-9]{40} [a-f0-9]{40} M\s+'+[regex]::Escape($AllowedPath)+'$')){throw 'Prepared commit path mismatch'}
+  Assert-FreshPublication $attempt
+  $attempt.pushCount=[int]$attempt.pushCount+1;$attempt.pushOutcome='in_flight';Save-State
+  $raw=node (Join-Path $root 'src/git-publication.mjs') $root $Branch $attempt.headSha $attempt.newHead
+  $code=$LASTEXITCODE
+  if($code -ne 0){$attempt.pushOutcome='local_process';Save-State;throw 'Publication preflight rejected'}
+  $result=$raw|ConvertFrom-Json
+  if($result.state -notin @('accepted','timeout','transport','lease_or_refusal','authentication_or_permission','local_process','unknown_failure')){throw 'Unknown publication result'}
+  $attempt.pushOutcome=$result.state
+  $attempt|Add-Member -NotePropertyName pushCode -NotePropertyValue $result.code -Force
+  Save-State
+  Write-Host ('REPAIR_PUSH_RESULT '+$Number+' '+$attempt.pushCount+' '+$result.state+' code='+$result.code)
+}
 function Complete-Publication($attempt,$pr){
   if($attempt.phase -ne 'publishing' -or $attempt.headSha -ne $state.currentHead -or
      $attempt.newHead -notmatch '^[a-f0-9]{40}$'){throw 'Invalid publication intent'}
@@ -126,7 +157,12 @@ function Complete-Publication($attempt,$pr){
   $inputJson=@{scope=(Get-Scope);attempt=$attempt;pr=$pr;remoteHead=$remoteHead;parents=$parents;changedPaths=$paths;regularFileEdit=$regular}|ConvertTo-Json -Depth 40 -Compress
   $verified=$inputJson|node (Join-Path $root 'src/pr-repair.mjs') reconcile|ConvertFrom-Json
   if($LASTEXITCODE -ne 0){throw 'Publication reconciliation rejected'}
-  if($verified.state -eq 'waiting'){return 'waiting'}
+  if($verified.state -eq 'waiting'){
+    $action=Get-PublicationAction $attempt $remoteHead $pr.headRefOid
+    if($action -eq 'push'){return 'not_published'}
+    if($action -eq 'blocked'){return 'blocked'}
+    return 'waiting'
+  }
   if($verified.state -ne 'published' -or $verified.headSha -ne $attempt.newHead){throw 'Unexpected publication state'}
   $attempt.phase='published';$state.currentHead=$attempt.newHead;Save-State
   return 'published'
@@ -169,18 +205,16 @@ function Apply-Repair($attempt,$run){
     if($LASTEXITCODE -ne 0 -or $commit -notmatch '^[a-f0-9]{40}$'){throw 'Repair commit failed'}
     $env:GIT_INDEX_FILE=$oldIndex
     if((git -C $root rev-parse ($commit+'^')).Trim() -ne $state.currentHead){throw 'Repair parent mismatch'}
-    $fresh=Get-Plan -BeforePublish
-    if($fresh.state -ne 'dispatch' -or $fresh.prompt -ne $attempt.plan.prompt -or
-       (ConvertTo-Json -InputObject $fresh.sourceProof -Depth 8 -Compress) -ne (ConvertTo-Json -InputObject $attempt.plan.sourceProof -Depth 8 -Compress) -or
-       (ConvertTo-Json -InputObject $fresh.checks -Depth 8 -Compress) -ne (ConvertTo-Json -InputObject $attempt.plan.checks -Depth 8 -Compress) -or
-       (ConvertTo-Json -InputObject $fresh.findings -Depth 8 -Compress) -ne (ConvertTo-Json -InputObject $attempt.plan.findings -Depth 8 -Compress)){throw 'Repair evidence changed; review before publishing'}
-    $hooks=Join-Path $folder 'no-hooks';New-Item -ItemType Directory -Path $hooks|Out-Null
-    # Exact-head compare-and-swap, and the new commit is a verified direct descendant.
-    $attempt.phase='publishing';$attempt.newHead=$commit;Save-State
-    git -C $root -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c ('core.hooksPath='+$hooks) push ('--force-with-lease=refs/heads/'+$Branch+':'+$state.currentHead) origin ($commit+':refs/heads/'+$Branch)
-    if($LASTEXITCODE -ne 0){throw 'Repair push failed; reconcile journal'}
+    Assert-FreshPublication $attempt
+    # Persist the exact prepared commit before any network mutation.
+    $attempt.phase='publishing';$attempt.newHead=$commit
+    $attempt|Add-Member -NotePropertyName pushCount -NotePropertyValue 0 -Force
+    $attempt|Add-Member -NotePropertyName pushOutcome -NotePropertyValue 'prepared' -Force
+    Save-State
+    Publish-Prepared $attempt
     $publication=Complete-Publication $attempt (Get-PR)
     if($publication -eq 'published'){Write-Output ('REPAIR_PUSHED_SAME_PR '+$Number+' '+$commit)}
+    elseif($publication -eq 'blocked'){throw 'Publication blocked; journal retained'}
     else{Write-Output ('REPAIR_PUBLICATION_PENDING '+$Number+' '+$commit)}
   }finally{
     $env:GIT_INDEX_FILE=$oldIndex
@@ -215,7 +249,12 @@ try{
     if($pending.Count -gt 1){throw 'Multiple pending attempts'}
     if($pending.Count -eq 1 -and $pending[0].phase -eq 'publishing'){
       $publication=Complete-Publication $pending[0] $pr
+      if($publication -eq 'not_published'){
+        Publish-Prepared $pending[0]
+        $publication=Complete-Publication $pending[0] (Get-PR)
+      }
       if($publication -eq 'published'){Write-Output ('REPAIR_PUBLICATION_RECONCILED '+$Number+' '+$state.currentHead)}
+      elseif($publication -eq 'blocked'){Write-Output 'REPAIR_BLOCKED_PUBLICATION';exit 20}
       else{Write-Output ('REPAIR_PUBLICATION_PENDING '+$Number);if($poll+1 -lt $MaxPolls){Start-Sleep -Seconds $PollSeconds}}
       continue
     }
