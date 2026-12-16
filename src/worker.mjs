@@ -7,10 +7,16 @@ export function validateRequest(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Expected request object');
   if (['version','id','task'].some(k => !Object.hasOwn(input, k))) throw new TypeError('Missing required request field');
   if (Reflect.ownKeys(input).some(k => typeof k !== 'string' || !['version','id','task'].includes(k))) throw new TypeError('Unexpected request field');
-  if (input.version !== 1) throw new TypeError('Unsupported version');
-  if (typeof input.id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(input.id)) throw new TypeError('Invalid request id');
-  if (!tasks.has(input.task)) throw new TypeError('Unsupported task');
-  return Object.freeze({version: 1, id: input.id, task: input.task});
+  const values = {};
+  for (const key of ['version','id','task']) {
+    const descriptor = Object.getOwnPropertyDescriptor(input, key);
+    if (!descriptor || !Object.hasOwn(descriptor, 'value')) throw new TypeError('Invalid accessor request field');
+    values[key] = descriptor.value;
+  }
+  if (values.version !== 1) throw new TypeError('Unsupported version');
+  if (typeof values.id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(values.id)) throw new TypeError('Invalid request id');
+  if (!tasks.has(values.task)) throw new TypeError('Unsupported task');
+  return Object.freeze({version: 1, id: values.id, task: values.task});
 }
 export function execute(input) {
   const request = validateRequest(input);
