@@ -44,19 +44,32 @@ export function buildEnvelope(scope,evidence,paths,now=Date.now()){
  return encodeEnvelope({version:1,scope:{...s,sonar,paths},baseSha:evidence.baseSha,
   issuedAt:new Date(now).toISOString(),expiresAt:new Date(now+1200000).toISOString(),findings},now);
 }
+const allowedReadFailures=new Set(['http_401','http_403','http_404','http_429','http_4xx','http_5xx','http_other','network','response_size','response_json','revision_changed','deadline']);
+class PublicReadError extends Error{
+ constructor(code){super('Public quality evidence unavailable');this.code=allowedReadFailures.has(code)?code:'network';}
+}
+export function publicFailureReason(error,fallback){
+ return error instanceof PublicReadError&&allowedReadFailures.has(error.code)?error.code:fallback;
+}
 const origins=new Set(['https://api.github.com','https://api.codacy.com','https://sonarcloud.io']);
 export async function boundedGet(url,{fetcher=fetch,signal=AbortSignal.timeout(10000)}={}){
  const u=new URL(url);
  if(!origins.has(u.origin)||u.username||u.password||u.hash)fail();
- const response=await fetcher(u,{method:'GET',redirect:'error',credentials:'omit',signal,
-  headers:{accept:'application/json','user-agent':'oc-worker-public-quality'}});
- if(!response.ok||!response.body)throw Error('Public endpoint unavailable');
+ let response;
+ try{response=await fetcher(u,{method:'GET',redirect:'error',credentials:'omit',signal,
+  headers:{accept:'application/json','user-agent':'oc-worker-public-quality'}});}
+ catch{throw new PublicReadError(signal.aborted?'deadline':'network');}
+ if(!response.ok||!response.body){
+  const status=response.status;
+  throw new PublicReadError([401,403,404,429].includes(status)?'http_'+status:
+   status>=400&&status<500?'http_4xx':status>=500&&status<600?'http_5xx':'http_other');
+ }
  const reader=response.body.getReader();let size=0;const chunks=[];
  try{
   for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;
-   if(size>2*1024*1024){await reader.cancel();throw Error('Public response too large');}chunks.push(value);}
+   if(size>2*1024*1024){await reader.cancel();throw new PublicReadError('response_size');}chunks.push(value);}
  }finally{reader.releaseLock();}
- return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+ try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw new PublicReadError('response_json');}
 }
 function samePublicPr(p,v){
  const s=v.scope;
@@ -84,7 +97,7 @@ export async function queryPublicQuality(envelope,{get=boundedGet,now=Date.now()
  const read=async url=>{if(++calls>35||deadline.aborted)fail();return get(url,{signal:AbortSignal.any([deadline,AbortSignal.timeout(10000)])});};
  const gh='https://api.github.com/repos/'+s.repository;
  const pr=await read(gh+'/pulls/'+s.number);
- if(!samePublicPr(pr,v))fail();
+ if(!samePublicPr(pr,v))throw new PublicReadError('revision_changed');
  const result={version:1,repository:s.repository,repositoryId:s.repositoryId,number:s.number,headSha:s.headSha,baseSha:v.baseSha,providers:{}};
  if(s.codacy){
   try{
@@ -96,7 +109,7 @@ export async function queryPublicQuality(envelope,{get=boundedGet,now=Date.now()
    };
    const a=await query(),b=a.state==='verified'?await query():a;
    result.providers.codacy=JSON.stringify(a)===JSON.stringify(b)?restrict(v,'codacy',a):unverified('codacy_analysis_changed');
-  }catch{result.providers.codacy=unverified('codacy_public_query_unavailable');}
+  }catch(error){result.providers.codacy=unverified(publicFailureReason(error,'codacy_public_query_unavailable'));}
  }
  if(s.sonar){
   if(s.sonar==='discover')result.providers.sonar=unverified('sonar_mapping_unverified');
@@ -117,13 +130,14 @@ export async function queryPublicQuality(envelope,{get=boundedGet,now=Date.now()
      const after=await list(),b=normalizeSonar(component,after,issues,gate,{...s,sonar},pr.head.ref);
      const m2=after.pullRequests?.find(x=>String(x.key)===String(n));
      return JSON.stringify(a)===JSON.stringify(b)&&m.analysisDate&&m.analysisDate===m2?.analysisDate?a:unverified('sonar_analysis_changed');
-    }catch{return unverified('sonar_public_query_unavailable');}
+    }catch(error){return unverified(publicFailureReason(error,'sonar_public_query_unavailable'));}
    }));
    const a=Array.isArray(s.sonar)?aggregateSonar(projects,items):items[0];
    result.providers.sonar=restrict(v,'sonar',a);
   }
  }
  const fresh=await read(gh+'/pulls/'+s.number);
- if(!samePublicPr(fresh,v)||fresh.head.ref!==pr.head.ref||deadline.aborted)fail();
+ if(deadline.aborted)throw new PublicReadError('deadline');
+ if(!samePublicPr(fresh,v)||fresh.head.ref!==pr.head.ref)throw new PublicReadError('revision_changed');
  return result;
 }

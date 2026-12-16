@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {encodeEnvelope,decodeEnvelope,validateEnvelope,queryPublicQuality,boundedGet} from '../src/public-quality.mjs';
 import {createQualitySession,createMcpHandler} from '../src/quality-live-mcp.mjs';
 import {prepareQualityTask} from '../src/quality-task.mjs';
-import {validateTask} from '../src/remote-run.mjs';
+import {validateTask,summarizeQualityProbe} from '../src/remote-run.mjs';
 const now=Date.parse('2026-12-16T00:00:00Z'),head='a'.repeat(40),base='b'.repeat(40),repository='oaslananka/example';
 const sonar={project:'example',organization:'oaslananka',root:''};
 const scope={repository,repositoryId:42,account:'oaslananka',number:9,headSha:head,baseBranch:'main',paths:['src/a.js'],sonar:[sonar],codacy:true};
@@ -107,4 +107,17 @@ test('workflow and controller pass the scope via a separate validated input',()=
  const controller=readFileSync(new URL('../scripts/worker-controller.ps1',import.meta.url),'utf8');
  assert.equal((workflow.match(/OC_QUALITY_ENVELOPE:/g)||[]).length,4);
  assert.match(workflow,/quality-live/);assert.match(controller,/quality_envelope=/);
+});
+
+test('probe preserves only bounded failure reasons, never arbitrary error text',async()=>{
+ const result=await createQualitySession(v,{clock:()=>now,query:()=>boundedGet('https://api.github.com/repos/a/b',{fetcher:async()=>new Response('RAW SECRET',{status:403})})})('refresh');
+ assert.deepEqual(summarizeQualityProbe(result,v),{verified:false,reason:'http_403',providers:[]});
+ const reply=e=>({content:[{type:'text',text:JSON.stringify(e)}]});
+ const e={version:1,repository,repositoryId:42,number:9,headSha:head,baseSha:base,providers:{codacy:{state:'verified',revision:head,gate:'pass'},sonar:{state:'unverified',reason:'sonar_projects_incomplete',projects:[{state:'unverified',reason:'http_429'},{state:'unverified',reason:'RAW SECRET'}]}}};
+ const summary=summarizeQualityProbe(reply(e),v);
+ assert.equal(summary.verified,false);
+ assert.deepEqual(summary.providers[1].projectReasons,['http_429','evidence_unverified']);
+ assert.doesNotMatch(JSON.stringify(summary),/RAW SECRET/);
+ assert.equal(summarizeQualityProbe(reply({...e,headSha:base}),v).verified,false);
+ assert.equal(summarizeQualityProbe(reply({...e,providers:{codacy:e.providers.codacy,sonar:{state:'verified',revision:head,gate:'pass'}}}),v).verified,true);
 });

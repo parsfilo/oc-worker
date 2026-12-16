@@ -1,7 +1,7 @@
 import {createInterface} from 'node:readline';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {decodeEnvelope,validateEnvelope,queryPublicQuality} from './public-quality.mjs';
+import {decodeEnvelope,validateEnvelope,queryPublicQuality,publicFailureReason} from './public-quality.mjs';
 const tool={name:'refresh',description:'Read current public SonarQube and Codacy findings for this fixed PR revision. No arguments, credentials or writes. An unverified result is not a pass.',inputSchema:{type:'object',properties:{},additionalProperties:false}};
 const protocols=new Set(['2024-11-05','2025-03-26','2025-06-18','2025-11-25']);
 const fail=reason=>({content:[{type:'text',text:JSON.stringify({state:'unverified',reason})}],isError:true});
@@ -18,7 +18,7 @@ export function createQualitySession(envelope,{query=queryPublicQuality,clock=Da
    const v=await query(envelope,{now:t});
    validateEnvelope(envelope,clock());
    return {content:[{type:'text',text:JSON.stringify(v)}]};
-  }catch{return fail('public_quality_unavailable_or_revision_changed');}
+  }catch(error){return fail(publicFailureReason(error,'public_quality_unavailable_or_revision_changed'));}
   finally{busy=false;}
  };
 }

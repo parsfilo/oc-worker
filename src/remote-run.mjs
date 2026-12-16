@@ -75,6 +75,30 @@ export function selectModel(catalog,available, requested='auto', image=false, ex
 function exec(command,args,options={}) {
   return spawnSync(command,args,{encoding:'utf8',timeout:240000,maxBuffer:8*1024*1024,windowsHide:true,...options});
 }
+const probeReasons=new Set(['http_401','http_403','http_404','http_429','http_4xx','http_5xx','http_other',
+ 'network','response_size','response_json','revision_changed','deadline','scope_expired','query_budget_or_cooldown',
+ 'public_quality_unavailable_or_revision_changed','codacy_public_query_unavailable','sonar_public_query_unavailable',
+ 'sonar_projects_incomplete','sonar_mapping_unverified','sonar_analysis_changed','codacy_analysis_changed',
+ 'sonar_pr_analysis_missing','sonar_revision_unverified','sonar_project_unverified','sonar_incomplete_analysis',
+ 'finding_scope_changed','codacy_revision_or_analysis_unverified','codacy_incomplete_or_ambiguous_findings']);
+const safeProbeReason=reason=>probeReasons.has(reason)?reason:'evidence_unverified';
+export function summarizeQualityProbe(reply,envelope){
+ try{
+  const e=JSON.parse(reply.content[0].text);
+  if(reply.isError)return {verified:false,reason:safeProbeReason(e.reason),providers:[]};
+  const s=envelope.scope,expected=[...(s.codacy?['codacy']:[]),...(s.sonar?['sonar']:[])];
+  if(e.version!==1||e.repository!==s.repository||e.repositoryId!==s.repositoryId||e.number!==s.number||
+    e.headSha!==s.headSha||e.baseSha!==envelope.baseSha||!e.providers||
+    Object.keys(e.providers).length!==expected.length)return {verified:false,reason:'evidence_unverified',providers:[]};
+  const providers=expected.map(name=>{
+   const p=e.providers[name];
+   if(p?.state==='verified'&&p.revision===s.headSha&&['pass','fail'].includes(p.gate))return {name,state:'verified',gate:p.gate};
+   return {name,state:'unverified',reason:safeProbeReason(p?.reason),...(name==='sonar'&&Array.isArray(p?.projects)?
+    {projectReasons:p.projects.slice(0,4).map(x=>x.state==='verified'?'verified':safeProbeReason(x.reason))}:{})};
+  });
+  return {verified:providers.length>0&&providers.every(p=>p.state==='verified'),providers};
+ }catch{return {verified:false,reason:'evidence_unverified',providers:[]};}
+}
 export async function runTask(task,{root=resolve('.'),target=resolve('target'),home=process.env.OC_WORKER_HOME,run=exec,
   catalog=fetchCatalog, runModel=streamOpenCode, sinkFactory=createTelemetrySink,pause=delay}={}) {
   const validated=validateTask(task);
@@ -104,11 +128,8 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
       const current=run('git',['-C',target,'rev-parse','HEAD']);
       if(current.status!==0||current.stdout.trim()!==validated.sha)throw new Error('Quality probe target revision mismatch');
       const reply=await createQualitySession(envelope)('refresh');
-      if(reply.isError)throw new Error('Quality live probe unavailable');
-      const evidence=JSON.parse(reply.content[0].text);
-      const providers=Object.entries(evidence.providers).map(([name,p])=>({name,state:p.state,...(p.state==='verified'?{gate:p.gate}:{reason:p.reason})}));
-      if(!providers.length||providers.some(p=>p.state!=='verified'))throw new Error('Quality live probe incomplete');
-      result.qualityProbe={verified:true,providers};
+      result.qualityProbe=summarizeQualityProbe(reply,envelope);
+      if(!result.qualityProbe.verified)result.status='quality_probe_unverified';
     }
     return result;
   }
