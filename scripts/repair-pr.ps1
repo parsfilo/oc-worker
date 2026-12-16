@@ -273,7 +273,10 @@ function Apply-Repair($attempt,$run){
     Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
+$prLock=$null
 try{
+  $prLock=[IO.File]::Open((Join-Path $common ('oc-pr-repair-'+$Number+'.lock')),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+  if(Test-Path -LiteralPath (Join-Path $common ('oc-repair-archive-'+$Number+'.json'))){throw 'Repair permanently retired'}
   if(Test-Path -LiteralPath $journal){
     $state=Get-Content -Raw -LiteralPath $journal|ConvertFrom-Json
     if($state.version -ne 1 -or $state.number -ne $Number -or $state.repository -ne $repo -or
@@ -368,5 +371,6 @@ try{
 }finally{
   $env:GH_TOKEN=$oldToken
   $env:GIT_TERMINAL_PROMPT=$oldPrompt
+  if($prLock){$prLock.Dispose()}
   $mutex.ReleaseMutex();$mutex.Dispose()
 }

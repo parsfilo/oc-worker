@@ -1,5 +1,5 @@
 param(
-  [Parameter(Mandatory=$true)][ValidateSet('register','tick','status','resume')][string]$Operation,
+  [Parameter(Mandatory=$true)][ValidateSet('register','tick','status','resume','retire')][string]$Operation,
   [Parameter(Mandatory=$true)][string]$WorkspaceId,
   [Parameter(Mandatory=$true)][string]$ProjectId,
   [int]$Number=0,
@@ -51,7 +51,9 @@ function Set-EntryState($entry,[string]$state){
   $entry.state=$state
   Save-Queue
 }
+$queueLock=$null
 try{
+  $queueLock=[IO.File]::Open((Join-Path $common 'oc-repair-queue.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
   if(!(Test-Path -LiteralPath $file)){
     if($Operation -ne 'register'){Write-Output 'REPAIR_QUEUE_DISABLED';exit 0}
     $queue=[pscustomobject]@{version=1;repository=$repo;workspace=$WorkspaceId;project=$ProjectId;entries=@()}
@@ -62,10 +64,95 @@ try{
   }
   if($Operation -eq 'status'){$queue|ConvertTo-Json -Depth 10 -Compress;exit 0}
   if((git -C $root symbolic-ref --short HEAD).Trim() -ne 'main' -or (git -C $root status --porcelain)){throw 'Queue requires clean canonical main'}
+  if($Operation -eq 'retire'){
+    if($Number -lt 1 -or $ExpectedHead -notmatch '^[a-f0-9]{40}$' -or $Branch -notmatch '^(worker|repair)/[A-Za-z0-9][A-Za-z0-9_-]{0,80}$' -or
+       $AllowedPath -notmatch '^(?:test/[A-Za-z0-9_-]+\.test\.mjs|src/worker\.mjs)$' -or $IssueId -notmatch '^[A-Z][A-Z0-9]+-[1-9][0-9]*$'){throw 'Explicit retirement scope required'}
+    $prLock=$null
+    try{
+      $prLock=[IO.File]::Open((Join-Path $common ('oc-pr-repair-'+$Number+'.lock')),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+      $entry=$null;$found=@($queue.entries|Where-Object number -eq $Number)
+      if($found.Count -gt 1){throw 'Duplicate queue entry'}
+      if($found.Count -eq 1){$entry=$found[0]}
+      $journalPath=Join-Path $common ('oc-pr-repair-'+$Number+'.json')
+      $archivePath=Join-Path $common ('oc-repair-archive-'+$Number+'.json')
+      $journal=$null;$journalText=$null
+      if(Test-Path -LiteralPath $journalPath){
+        if((Get-Item -LiteralPath $journalPath).Length -gt 131072){throw 'Journal too large'}
+        $journalText=[IO.File]::ReadAllText($journalPath,[Text.Encoding]::UTF8)
+        $journal=$journalText|ConvertFrom-Json
+      }
+      $archive=$null
+      if(Test-Path -LiteralPath $archivePath){
+        if((Get-Item -LiteralPath $archivePath).Length -gt 1048576){throw 'Archive too large'}
+        $archive=[IO.File]::ReadAllText($archivePath,[Text.Encoding]::UTF8)|ConvertFrom-Json
+      }
+      $scope=$entry
+      if(!$scope){$scope=$journal}
+      if(!$scope -and $archive){
+        if($archive.entryText){$scope=$archive.entryText|ConvertFrom-Json}
+        elseif($archive.journalText){$scope=$archive.journalText|ConvertFrom-Json}
+      }
+      $initial=$scope.expectedHead
+      if(!$initial){$initial=$scope.initialHead}
+      if(!$scope -or $scope.number -ne $Number -or $initial -ne $ExpectedHead -or
+         $scope.branch -ne $Branch -or $scope.allowedPath -ne $AllowedPath -or $scope.issue -ne $IssueId){throw 'Retirement scope mismatch'}
+      $issue=Read-Issue $IssueId
+      if($issue.assignee_id -or $issue.status -notin @('done','cancelled')){throw 'Retirement requires a terminal issue'}
+      $oldEncoding=$OutputEncoding;$oldConsole=[Console]::OutputEncoding
+      try{
+        $OutputEncoding=[Text.UTF8Encoding]::new($false);[Console]::OutputEncoding=$OutputEncoding
+        if(!$archive){
+          $pr=gh pr view $Number -R $repo --json number,state,headRefOid,headRefName,baseRefName,author,headRepository,isCrossRepository|ConvertFrom-Json
+          if($LASTEXITCODE -ne 0){throw 'PR evidence unavailable'}
+          $runs=@()
+          foreach($attempt in @($journal.attempts)){
+            if(!$attempt){continue}
+            if($attempt.runId -notmatch '^[1-9][0-9]{0,15}$'){throw 'Unresolved dispatch; retain journal'}
+            $run=gh api ('repos/'+$repo+'/actions/runs/'+$attempt.runId)|ConvertFrom-Json
+            if($LASTEXITCODE -ne 0){throw 'Run evidence unavailable'}
+            $runs+=@($run)
+          }
+          $payload=@{number=$Number;workspace=$WorkspaceId;project=$ProjectId;entry=$entry;journal=$journal;journalText=$journalText;pr=$pr;issue=$issue;runs=$runs;now=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')}
+          $raw=($payload|ConvertTo-Json -Depth 40 -Compress)|node (Join-Path $root 'src/repair-retirement.mjs')
+          if($LASTEXITCODE -ne 0){throw 'Retirement not proven'}
+          $tmp=$archivePath+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+          try{
+            [IO.File]::WriteAllText($tmp,($raw|Out-String).Trim(),[Text.UTF8Encoding]::new($false))
+            # Validate the exact persisted representation before publishing
+            # the tombstone. Never replace an existing archive.
+            $archive=[IO.File]::ReadAllText($tmp,[Text.Encoding]::UTF8)|ConvertFrom-Json
+            $verify=@{archive=$archive;number=$Number;workspace=$WorkspaceId;project=$ProjectId;entry=$entry;journalText=$journalText;issueUuid=$issue.id}
+            $verified=($verify|ConvertTo-Json -Depth 40 -Compress)|node (Join-Path $root 'src/repair-retirement.mjs') verify|ConvertFrom-Json
+            if($LASTEXITCODE -ne 0 -or $verified.state -ne 'verified'){throw 'Archive verification failed'}
+            [IO.File]::Move($tmp,$archivePath)
+          }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force}}
+        }
+        # Recovery after interruption: verify archived content and any live
+        # record still present. Archive first, then queue, then journal.
+        $archive=[IO.File]::ReadAllText($archivePath,[Text.Encoding]::UTF8)|ConvertFrom-Json
+        $verify=@{archive=$archive;number=$Number;workspace=$WorkspaceId;project=$ProjectId;entry=$entry;journalText=$journalText;issueUuid=$issue.id}
+        $verified=($verify|ConvertTo-Json -Depth 40 -Compress)|node (Join-Path $root 'src/repair-retirement.mjs') verify|ConvertFrom-Json
+        if($LASTEXITCODE -ne 0 -or $verified.state -ne 'verified'){throw 'Archive verification failed'}
+        if($entry){$queue.entries=@($queue.entries|Where-Object number -ne $Number);Save-Queue}
+        if($journal){
+          if([IO.File]::ReadAllText($journalPath,[Text.Encoding]::UTF8) -cne $journalText){throw 'Journal changed; retained'}
+          Remove-Item -LiteralPath $journalPath
+        }
+        Write-Output ('REPAIR_QUEUE_RETIRED '+$Number+' '+$archive.proof.reason);exit 0
+      }finally{$OutputEncoding=$oldEncoding;[Console]::OutputEncoding=$oldConsole}
+    }finally{if($prLock){$prLock.Dispose()}}
+  }
   if($Operation -eq 'register'){
     if($IssueId -notmatch '^[A-Z][A-Z0-9]+-[1-9][0-9]*$'){throw 'Explicit issue identifier required'}
     $issue=Read-Issue $IssueId
     if($issue.assignee_id -or $issue.status -notin @('backlog','todo','in_progress','in_review')){throw 'Issue not available'}
+    foreach($item in @(Get-ChildItem -LiteralPath $common -File -Filter 'oc-repair-archive-*.json')){
+      if($item.Name -notmatch '^oc-repair-archive-[1-9][0-9]*\.json$' -or $item.Length -gt 1048576){throw 'Invalid retirement archive'}
+      $archive=Get-Content -Raw -LiteralPath $item.FullName|ConvertFrom-Json
+      if($archive.version -ne 1 -or $archive.repository -ne $repo -or $archive.workspace -ne $WorkspaceId -or $archive.project -ne $ProjectId -or
+         $item.Name -ne ('oc-repair-archive-'+$archive.number+'.json') -or $archive.issueUuid -notmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'){throw 'Invalid retirement archive'}
+      if($archive.number -eq $Number -or $archive.issueUuid -eq $issue.id){throw 'Repair permanently retired'}
+    }
     $now=[DateTime]::UtcNow
     $entry=[pscustomobject]@{number=$Number;expectedHead=$ExpectedHead;branch=$Branch;allowedPath=$AllowedPath;issue=$IssueId;
       issueUuid=[string]$issue.id;model='opencode/deepseek-v4.1-flash-free';createdAt=$now.ToString('yyyy-MM-ddTHH:mm:ss.fffZ');
@@ -150,4 +237,4 @@ try{
     if($verified.id -ne $entry.issueUuid -or $verified.status -ne 'in_review'){throw 'Review status not confirmed'}
   }
   Set-EntryState $entry 'ready';Write-Output ('REPAIR_QUEUE_READY '+$entry.number+' '+$head)
-}finally{$mutex.ReleaseMutex();$mutex.Dispose()}
+}finally{if($queueLock){$queueLock.Dispose()};$mutex.ReleaseMutex();$mutex.Dispose()}
