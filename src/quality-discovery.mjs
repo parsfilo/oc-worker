@@ -12,10 +12,11 @@ export function parseSonarConfig(text,path,repository){
  for(const line of text.split(/\r?\n/)){
   const trimmed=line.trim();
   if(!trimmed||trimmed.startsWith('#')||trimmed.startsWith('!'))continue;
-  const m=/^(sonar\.[A-Za-z.]+)\s*[:=]\s*(.*?)\s*$/.exec(trimmed);
+  const m=/^(sonar\.[A-Za-z.]+)\s*[:=]/.exec(trimmed);
   if(!m||!keys.has(m[1]))continue;
-  if(Object.hasOwn(data,m[1])||m[2].includes('\\')||m[2].includes('$'))return null;
-  data[m[1]]=m[2];
+  const value=trimmed.slice(m[0].length).trim();
+  if(Object.hasOwn(data,m[1])||value.includes('\\')||value.includes('$'))return null;
+  data[m[1]]=value;
  }
  if(!token(data['sonar.projectKey'])||!token(data['sonar.organization']))return null;
  const root=path==='sonar-project.properties'?'':path.slice(0,-25);
