@@ -37,6 +37,23 @@ export function validateTask(raw) {
   }else if(typeof qualityEnvelope!=='string')throw new TypeError('Invalid quality envelope');
   return {mode,profile:profile.name,repository,sha:raw.sha??'',prompt,model,...(qualityEnvelope?{qualityEnvelope}:{})};
 }
+// A generic 429, another model, partial output or any ambiguous error ends the run.
+export function canRetryModel(result,model){
+  if(result.status!==1||String(result.stderr??'').trim())return false;
+  let error;
+  for(const line of String(result.stdout??'').split(/\r?\n/)){
+    if(!line.trim())continue;
+    let event;
+    try{event=JSON.parse(line)}catch{return false}
+    if(event?.type==='step_start')continue;
+    if(event?.type!=='error'||error||!event.error)return false;
+    error=event.error;
+  }
+  if(!error||error.scope!=='model'||error.model!==model||
+    /free usage limit|provider[.]free-limit|FreeUsageLimitError|billing|payment|account|quota/i.test(JSON.stringify(error)))return false;
+  return (error.name==='ModelRateLimitError'&&error.code==='model_rate_limit_exceeded')||
+    (error.name==='ModelNotFoundError'&&error.code==='model_not_found');
+}
 export function classifyModelOutput(result, expectedSmoke=false) {
   let answer='', errors=[];
   for(const line of String(result.stdout??'').split(/\r?\n/)){
@@ -175,7 +192,7 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
     result.modelExecuted=true;
     result.status=outcome.status;
     result.modelOutcome=outcome.status;
-    if(validated.model!=='auto' || !['provider_limit','rate_limit'].includes(outcome.status) || n===maxAttempts-1)
+    if(validated.model!=='auto' || n===maxAttempts-1 || !canRetryModel(generated,model))
       break;
     if(validated.mode==='task'){
       const status=run('git',['-C',target,'status','--porcelain','--untracked-files=all']);
