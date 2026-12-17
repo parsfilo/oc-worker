@@ -1,3 +1,5 @@
+import {isDeepStrictEqual} from 'node:util';
+import {developerRules} from './bootstrap.mjs';
 import {spawn,spawnSync} from 'node:child_process';
 import {createServer} from 'node:net';
 import {randomBytes} from 'node:crypto';
@@ -60,6 +62,8 @@ export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd
   const flags=serverUrl?['--server',serverUrl]:['--standalone'];
   const options={env,cwd,attempts,pause,deadline};
   const warnings=[];
+  const restricted=name==='developer'&&!baseEnv.OC_QUALITY_ENVELOPE;
+  let rulesVerified=false;
   let connectedMcp=[];
   if(profile.mcp.length){
     const servers=poll(run,['mcp','list',...flags],options,
@@ -91,6 +95,16 @@ export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd
       const project=exact(projectPath);
       configEvidence.projectLoaded=Boolean(project);
       configEvidence.globalLoaded=Boolean(exact(globalPath));
+      if(restricted){
+        const expected=developerRules();
+        const documents=sources.filter(item=>item?.type==='document');
+        rulesVerified=[globalPath,projectPath].every(path=>isDeepStrictEqual(exact(path)?.info?.permissions,expected))&&
+          documents.every(item=>{
+            const info=item.info??{};
+            return !Object.keys(info.mcp?.servers??{}).length&&!Object.keys(info.agents??{}).length&&
+              (!info.permissions?.length||isDeepStrictEqual(info.permissions,expected));
+          });
+      }
       if(project){
         const info=project.info??{};
         configEvidence.hasMcpConfig=profile.mcp.every(id=>Object.hasOwn(info.mcp?.servers??{},id));
@@ -100,7 +114,8 @@ export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd
       }
     }catch{warnings.push('config_probe_invalid');}
   }else warnings.push('config_api_unavailable');
-  const runtimeRegistrationVerified=discoveredSkills.length===profile.skills.length &&
+  if(restricted&&!rulesVerified)warnings.push('developer_rules_unverified');
+  const runtimeRegistrationVerified=(!restricted||rulesVerified)&&discoveredSkills.length===profile.skills.length &&
     connectedMcp.length===profile.mcp.length && configEvidence.projectLoaded &&
     configEvidence.hasMcpConfig && configEvidence.skillsConfigured &&
     configEvidence.instructionsConfigured;
@@ -108,6 +123,7 @@ export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd
     installedSkillIds:profile.skills,
     expectedMcp:profile.mcp,runtimeRegistrationVerified,
     registrationStatus:runtimeRegistrationVerified?'verified':'partial',
+    ...(restricted?{policyVersion:1,rulesVerified}:{}),
     configEvidence,warnings,modelExecuted:false};
 }
 // A fresh standalone CLI invocation can query an empty registry while the

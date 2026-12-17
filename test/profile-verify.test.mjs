@@ -116,3 +116,27 @@ test('cold registry polling is bounded and fails closed',()=>{
  assert.equal(result.runtimeRegistrationVerified,false);
  assert.ok(result.warnings.includes('skill_registry_unverified'));
 });
+
+import {developerRules} from '../src/bootstrap.mjs';
+import {requireDeveloperRules} from '../src/remote-run.mjs';
+test('normal developer tasks require both registered policies and no unapproved grants',()=>{
+ const home=resolve('test-home'),cwd=resolve('target');
+ const info={permissions:developerRules(),skills:['skills'],instructions:['a','b']};
+ const global={type:'document',path:join(home,'.config','opencode','opencode.json'),info};
+ const project={type:'document',path:join(cwd,'.opencode','opencode.json'),info};
+ const inspect=sources=>verifyProfile('developer',{home,cwd,env:{},run:(_c,args)=>({
+   status:0,stdout:JSON.stringify(args.includes('config.get')?sources:[{id:'repo-assurance'},{id:'quality-feedback'}])
+ })});
+ const ok=inspect([global,project]);
+ assert.equal(ok.rulesVerified,true);
+ requireDeveloperRules(ok);
+ const extra={type:'document',path:'extra',info:{permissions:[{action:'shell',resource:'*',effect:'allow'}]}};
+ for(const sources of [[global],[project],[global,project,extra],[global,{...project,info:extra.info}]]){
+   const bad=inspect(sources);
+   assert.equal(bad.runtimeRegistrationVerified,false);
+   assert.throws(()=>requireDeveloperRules(bad));
+ }
+ for(const change of [{policyVersion:2},{profile:'review'},{warnings:['unknown']},{connectedMcp:['other']}]){
+   assert.throws(()=>requireDeveloperRules({...ok,...change}));
+ }
+});

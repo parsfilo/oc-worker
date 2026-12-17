@@ -5,6 +5,19 @@ import { pathToFileURL } from 'node:url';
 import { getProfile, validateProfile } from './profiles.mjs';
 import {decodeEnvelope} from './public-quality.mjs';
 
+// Ordinary developer tasks edit files. Validation belongs to the runner.
+export function developerRules(){
+  const rule=(action,resource='*',effect='allow')=>({action,resource,effect});
+  return [
+    rule('*','*','deny'),
+    rule('read'),rule('glob'),rule('grep'),rule('edit'),
+    rule('skill','quality-feedback'),rule('skill','repo-assurance'),
+    rule('shell','git status --short'),rule('shell','git diff --stat'),
+    ...['.git/*','.github/workflows/*','.opencode/*','opencode.json','opencode.jsonc',
+      '.env','.env.*','*/.env','*/.env.*'].flatMap(path=>[rule('edit',path,'deny'),rule('read',path,'deny')]),
+    rule('external_directory','*','deny')
+  ];
+}
 export const toolSpecs = Object.freeze({
   git:{check:['git','--version']},
   node:{check:['node','--version']},
@@ -80,6 +93,7 @@ export function prepareProfile(name, {home, root, execute=run, env=process.env}=
     mcp['quality-live']={type:'local',codemode:false,command:[process.execPath,join(resolve(root),'src','quality-live-mcp.mjs'),env.OC_QUALITY_ENVELOPE],timeout:50000};
   }
   const config={...Object.keys(mcp).length?{mcp:{servers:mcp}}:{},skills:[join(isolated,'.config','opencode','skills')],permissions:[{action:'external_directory',resource:'*',effect:'deny'}]};
+  if(name==='developer'&&!env.OC_QUALITY_ENVELOPE)config.permissions=developerRules();
   const location=join(isolated,'.config','opencode','opencode.json');
   writeFileSync(location,JSON.stringify(config,null,2)+'\n',{mode:0o600});
   return {name,agent:profile.agent,mode:profile.mode,home:isolated,tools,skills,

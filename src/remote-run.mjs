@@ -11,6 +11,13 @@ import {decodeEnvelope} from './public-quality.mjs';
 import {createQualitySession} from './quality-live-mcp.mjs';
 
 const allowedOwners = new Set(['oaslananka','parsfilo']);
+export function requireDeveloperRules(report){
+  if(report?.version!==1||report.profile!=='developer'||report.policyVersion!==1||
+    report.rulesVerified!==true||report.runtimeRegistrationVerified!==true||
+    !Array.isArray(report.connectedMcp)||report.connectedMcp.length||
+    !Array.isArray(report.warnings)||report.warnings.length)
+    throw new Error('Developer profile rules were not verified');
+}
 export function validateTask(raw) {
   const mode=raw.mode??'bootstrap';
   if(!['bootstrap','smoke','task','telemetry-probe'].includes(mode)) throw new TypeError('Invalid run mode');
@@ -173,16 +180,18 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
   const ids=String(listed.stdout).split(/\r?\n/).filter(x=>/^opencode\/[a-z0-9._-]+$/.test(x));
   const modelCatalog=await catalog();
   const sink=sinkFactory(output);
+  const restricted=validated.profile==='developer'&&!validated.qualityEnvelope;
   const prompt=validated.mode==='smoke'?
     'Synthetic arithmetic check. Do not use tools or inspect files. Reply only with the decimal result of 17 * 19 + 7.':
-    validated.prompt+'\nDo not create commits, publish, or change git remotes. Keep modifications within this checkout. Run relevant tests.';
+    validated.prompt+'\nDo not create commits, publish, or change git remotes. Keep modifications within this checkout.'+
+      (restricted?' Edit files directly. The runner executes tests after your edit.':' Run relevant tests.');
   const attempts=[];
   const maxAttempts=validated.model==='auto'?3:1;
   for(let n=0;n<maxAttempts;n++){
     const model=selectModel(modelCatalog,ids,validated.model,false,attempts.map(x=>x.model));
     const cmd=['run','--standalone','--model',model,'--agent',validated.mode==='smoke'?'plan':'build',
       '--format','json'];
-    if(validated.mode==='task')cmd.push('--auto');
+    if(validated.mode==='task'&&!restricted)cmd.push('--auto');
     cmd.push(prompt);
     const generated=await runModel('opencode',cmd,{cwd:target,env:{...process.env,HOME:home,
       GITHUB_TOKEN:'',GH_TOKEN:'',MULTICA_TOKEN:'',DOPPLER_TOKEN:''}},line=>sink.onLine(line));
@@ -244,6 +253,10 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
     }else if(args[0]==='run'){
       const output=resolve('output');
       mkdirSync(output,{recursive:true});
+      if(process.env.OC_PROFILE==='developer'&&!process.env.OC_QUALITY_ENVELOPE){
+        const report=JSON.parse(readFileSync(join(output,'profile-check.json'),'utf8'));
+        requireDeveloperRules(report);
+      }
       const result=await runTask({mode:process.env.OC_MODE,profile:process.env.OC_PROFILE,
         repository:process.env.OC_TARGET_REPO,sha:process.env.OC_TARGET_SHA,
         prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE});

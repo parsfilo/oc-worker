@@ -51,7 +51,12 @@ test('V2 config uses permissions array instead of legacy permission object',()=>
   prepareProfile('developer',{home,root:resolve('.'),execute:()=>true});
   const cfg=JSON.parse(readFileSync(join(home,'.config','opencode','opencode.json'),'utf8'));
   assert.equal(cfg.permission,undefined);
-  assert.deepEqual(cfg.permissions,[{action:'external_directory',resource:'*',effect:'deny'}]);
+  assert.deepEqual(cfg.permissions[0],{action:'*',resource:'*',effect:'deny'});
+  assert.deepEqual(cfg.permissions.at(-1),{action:'external_directory',resource:'*',effect:'deny'});
+  const allowed=cfg.permissions.filter(rule=>rule.effect==='allow');
+  assert.deepEqual(allowed.filter(r=>r.action==='shell').map(r=>r.resource),['git status --short','git diff --stat']);
+  assert.deepEqual(allowed.filter(r=>r.action==='skill').map(r=>r.resource),['quality-feedback','repo-assurance']);
+  assert.ok(!allowed.some(r=>['subagent','webfetch','execute'].includes(r.action)));
  }finally{rmSync(home,{recursive:true,force:true});}
 });
 
