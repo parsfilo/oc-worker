@@ -73,9 +73,10 @@ async function main(){
    if(existsSync(live)){
      const frame=JSON.parse(readBounded(live));
      if(frame.runId!==identity.runId||frame.headSha!==identity.headSha||frame.attempt!==identity.attempt||
-        !Array.isArray(frame.events)||frame.events.length>300)throw Error('Invalid live identity');
+        frame.version!==1||frame.repo!==process.env.GITHUB_REPOSITORY||
+        !Array.isArray(frame.events)||!frame.events.length||frame.events.length>300)throw Error('Invalid live identity');
      writeFileSync(join(state,'snapshot.json'),JSON.stringify({...frame,batch:identity.batch}),{mode:0o600});
-     appendFileSync(process.env.GITHUB_OUTPUT,'ready=true\\nthrough='+frame.events.length+'\\n');
+     appendFileSync(process.env.GITHUB_OUTPUT,'ready=true\nthrough='+frame.events.length+'\n');
      return;
    }
    const file=resolve('output','events.jsonl');
