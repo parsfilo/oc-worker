@@ -26,10 +26,10 @@ on:
         required: true
         default: developer
       target_repository:
-        description: Public target repository
+        description: Public target repository (defaults to this worker)
         type: string
-        required: true
-        default: parsfilo/oc-worker
+        required: false
+        default: ''
       target_sha:
         description: Exact target commit (required for task)
         type: string
@@ -72,7 +72,7 @@ jobs:
         env:
           OC_MODE: ${{ inputs.mode }}
           OC_PROFILE: ${{ inputs.profile }}
-          OC_TARGET_REPO: ${{ inputs.target_repository }}
+          OC_TARGET_REPO: ${{ inputs.target_repository || github.repository }}
           OC_TARGET_SHA: ${{ inputs.target_sha }}
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}
@@ -86,7 +86,7 @@ jobs:
       - name: Checkout target
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: ${{ inputs.target_repository }}
+          repository: ${{ inputs.target_repository || github.repository }}
           ref: ${{ inputs.target_sha }}
           path: target
           persist-credentials: false
@@ -134,7 +134,7 @@ jobs:
         env:
           OC_MODE: ${{ inputs.mode }}
           OC_PROFILE: ${{ inputs.profile }}
-          OC_TARGET_REPO: ${{ inputs.target_repository }}
+          OC_TARGET_REPO: ${{ inputs.target_repository || github.repository }}
           OC_TARGET_SHA: ${{ inputs.target_sha }}
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}

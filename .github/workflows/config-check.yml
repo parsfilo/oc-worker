@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   check:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.repository_id == '1498154603' && github.actor == 'parsfilo' && github.triggering_actor == 'parsfilo'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

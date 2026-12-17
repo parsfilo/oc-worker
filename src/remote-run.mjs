@@ -1,3 +1,4 @@
+import {authorizeInstallation} from './installation.mjs';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, join } from 'node:path';
@@ -24,7 +25,7 @@ export function validateTask(raw) {
   const profile=validateProfile(getProfile(raw.profile??'developer'));
   const repository=raw.repository??'parsfilo/oc-worker';
   const match=/^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)$/.exec(repository);
-  if(!match || !allowedOwners.has(match[1])) throw new TypeError('Target owner is not authorized');
+  if(!match || (!allowedOwners.has(match[1])&&repository!=='MakerParsDev/oc-worker')) throw new TypeError('Target owner is not authorized');
   if(raw.sha && !/^[a-f0-9]{40}$/.test(raw.sha)) throw new TypeError('Target ref must be a full SHA');
   const prompt=raw.prompt??'';
   if(typeof prompt!=='string' || prompt.length>1800 || /gh[pousr]_|github_pat_|mul_[a-zA-Z0-9]{12}|-----BEGIN|doppler_[A-Za-z0-9]+/i.test(prompt))
@@ -245,6 +246,7 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const args=process.argv.slice(2);
   try{
+    if(process.env.GITHUB_ACTIONS==='true')authorizeInstallation(process.env);
     if(args[0]==='validate'){
       const task=validateTask({mode:process.env.OC_MODE,profile:process.env.OC_PROFILE,
         repository:process.env.OC_TARGET_REPO,sha:process.env.OC_TARGET_SHA,

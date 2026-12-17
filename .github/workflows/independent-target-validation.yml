@@ -35,7 +35,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
-    if: github.actor == 'parsfilo' && github.event_name == 'workflow_dispatch'
+    if: github.actor == 'parsfilo' && github.event_name == 'workflow_dispatch' && github.repository_id == '1498154603' && github.triggering_actor == 'parsfilo'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
