@@ -6,7 +6,7 @@ import {Readable} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {mkdtempSync,writeFileSync,renameSync,mkdirSync,cpSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,dirname} from 'node:path';
 
 function requireValue(v){if(!v)throw Error('Invalid live session')}
 export function liveEnvelope(text){
@@ -37,8 +37,8 @@ export function decode(packet,key,scope,previous){
 function readMail(repo,run){
   // Read a commit message only. No worktree updates, hooks or execution of repository data.
   const ref='refs/heads/oc-live/'+run;
-  const git=args=>execFileSync('git',args,{timeout:9000,encoding:'utf8',maxBuffer:100000,
-    stdio:['ignore','pipe','ignore'],env:{PATH:process.env.PATH,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_NOSYSTEM:'1',HOME:'/nonexistent'}});
+  const git=args=>execFileSync('/usr/bin/git',args,{timeout:9000,encoding:'utf8',maxBuffer:100000,
+    stdio:['ignore','pipe','ignore'],env:{PATH:'/usr/bin:/bin',GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_NOSYSTEM:'1',HOME:'/nonexistent'}});
   try{
     git(['fetch','--quiet','--no-tags','--depth=1','--no-recurse-submodules','https://github.com/'+repo+'.git',ref]);
     return git(['show','-s','--format=%B','FETCH_HEAD']).trim();
@@ -71,8 +71,9 @@ export async function manage(task,model,env=process.env,read=readMail){
   const port=randomInt(26000,44000),password=randomBytes(32).toString('hex');
   const headers={'Content-Type':'application/json',Authorization:'Basic '+Buffer.from('opencode:'+password).toString('base64')};
   const url='http://127.0.0.1:'+port+'/api/';
-  const child=spawn('opencode',['serve','--hostname','127.0.0.1','--port',String(port)],{cwd,stdio:'ignore',
-    env:{HOME:home,PATH:env.PATH,OPENCODE_CONFIG:file,OPENCODE_SERVER_PASSWORD:password}});
+  const binaries=dirname(process.execPath);
+  const child=spawn(join(binaries,'opencode'),['serve','--hostname','127.0.0.1','--port',String(port)],{cwd,stdio:'ignore',
+    env:{HOME:home,PATH:binaries+':/usr/bin:/bin',OPENCODE_CONFIG:file,OPENCODE_SERVER_PASSWORD:password}});
   let id,failed=false,paused=false,stopped=false,commands=[],invoked=false;
   child.on('error',()=>{failed=true});
   const post=async(path,body)=>{
