@@ -1,3 +1,4 @@
+import {manage,liveEnvelope} from './live-session.mjs';
 import {authorizeInstallation} from './installation.mjs';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -37,6 +38,12 @@ export function validateTask(raw) {
   const model=raw.model??'auto';
   if(model!=='auto' && !/^opencode\/[a-z0-9][a-z0-9._-]*$/.test(model)) throw new TypeError('Invalid model ID');
   const qualityEnvelope=raw.qualityEnvelope??'';
+  if(prompt.startsWith('oc-live-v1:')){
+    const request=liveEnvelope(prompt);
+    if(mode!=='task'||!raw.sha||!['parsfilo/oc-worker','MakerParsDev/oc-worker'].includes(repository)||
+      profile.name!=='developer'||qualityEnvelope||(request.mode==='offline'&&model!=='auto'))
+      throw new TypeError('Invalid live scope');
+  }
   if(qualityEnvelope){
     const v=decodeEnvelope(qualityEnvelope);
     if(!['task','bootstrap'].includes(mode)||profile.name!=='developer'||v.scope.repository!==repository||v.scope.headSha!==raw.sha||
@@ -147,6 +154,17 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
     repository:validated.repository,sha:validated.sha||null,model:null,
     status:'bootstrap_verified',modelExecuted:false,patchAvailable:false,
     modelOutcome:null,patchSha256:null,validation:'not_run'};
+  if(validated.prompt.startsWith('oc-live-v1:')){
+    const {mode}=liveEnvelope(validated.prompt);
+    let model=null;
+    if(mode==='review'){
+      const listed=run('opencode',['models'],{env:{PATH:process.env.PATH,HOME:home}});
+      if(listed.status!==0)throw Error('No model catalog');
+      const ids=listed.stdout.trim().split(/\s+/).filter(x=>/^opencode\/[a-z0-9._-]+-free$/.test(x));
+      model=selectModel(await catalog(),ids,validated.model);
+    }
+    return manage(validated,model);
+  }
   if(validated.mode==='bootstrap'){
     if(validated.qualityEnvelope){
       const envelope=decodeEnvelope(validated.qualityEnvelope);
@@ -264,7 +282,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
         prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE});
       writeFileSync(join(output,'result.json'),JSON.stringify(result,null,2)+'\n');
       console.log(JSON.stringify({status:result.status,model:result.model,patchAvailable:result.patchAvailable}));
-      if(!['bootstrap_verified','telemetry_probe_verified','succeeded','no_changes'].includes(result.status))process.exitCode=2;
+      if(result.mode!=='live'&&!['bootstrap_verified','telemetry_probe_verified','succeeded','no_changes'].includes(result.status))process.exitCode=2;
     }else throw new TypeError('Usage: node src/remote-run.mjs validate|run');
   }catch(error){console.error('Worker failed: '+error.message);process.exitCode=1;}
 }
