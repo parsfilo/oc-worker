@@ -15,7 +15,7 @@ const sourcePath=x=>typeof x==='string'&&x.length<=240&&x.split('/').every(p=>
  /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|\([A-Za-z0-9_-]+\)|\[[A-Za-z0-9_-]+\])$/.test(p)&&!p.includes('..')&&!p.endsWith('.')&&
  !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p))&&
  !/(?:^|\/)(?:tests?|__tests__|fixtures|scripts|workflows|node_modules|vendor|dist|build)(?:\/|$)/i.test(x)&&
- !/(?:^|\/)(?:test[_-]|conftest\.|.*(?:\.test|\.spec|_test)\.|.*(?:config|setup)\.)/i.test(x)&&
+ !/(?:^|\/)(?:test[_-]|conftest\.)|(?:\.test|\.spec|_test|config|setup)\./i.test(x)&&
  /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|cs|c|cc|cpp|h|hpp|rb|php|swift|vue|svelte|css|scss|html)$/i.test(x);
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const workerRepo='parsfilo/oc-worker';

@@ -17,7 +17,7 @@ const image={
  'npm-ci-postgres16':'docker.io/library/node@sha256:8607a9064d4a571140998ae9e52a3b3fcf9cff361d04642d5971e6cd76d39e27',
  'python-unittest':'docker.io/library/python@sha256:fdf871d39d588d384e803adde1436664fd3edef1edee65e75385d6336ab6f55b'
 };
-const number=s=>typeof s==='string'&&/^[1-9]\d{0,14}$/.test(s)?Number(s):NaN;
+const number=s=>typeof s==='string'&&/^[1-9]\d{0,14}$/.test(s)?Number(s):Number.NaN;
 function parse(s,max=32768){
  if(typeof s!=='string'||!s||Buffer.byteLength(s)>max)fail();
  try{return JSON.parse(s);}catch{fail();}
