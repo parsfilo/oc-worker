@@ -65,3 +65,21 @@ test('source edits require an existing bound module, unchanged peers and origina
   writeFileSync(join(root,'extra'),'extra');
   assert.throws(patch);
 });
+
+import {bundlePaths,bundlePatch} from '../src/live-test.mjs';
+test('bundle binds all files and rejects partial, duplicate and extra output',t=>{
+ const root=mkdtempSync(join(tmpdir(),'bundle-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ for(const dir of ['src','test'])mkdirSync(join(root,dir));
+ const names='src/a.mjs,test/a.test.mjs',paths=bundlePaths(names);
+ assert.equal(liveEnvelope('oc-live-v1:bundle:'+'A'.repeat(43)+':'+names).path,names);
+ for(const bad of ['src/a.mjs',names+',src/a.mjs',names+',../a',names+',.github/a',names+',src/*.mjs'])
+   assert.throws(()=>bundlePaths(bad));
+ const file=join(root,paths[0]);
+ writeFileSync(file,'old\n');
+ const before=snapshot(root),run=()=>bundlePatch(root,before,paths,['old\n',null]);
+ writeFileSync(file,'new\n');assert.throws(run);
+ writeFileSync(join(root,paths[1]),'test\n');
+ assert.equal(run().patch.match(/^diff --git /gm).length,2);
+ writeFileSync(join(root,'extra'),'bad');assert.throws(run);
+});

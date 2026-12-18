@@ -157,7 +157,7 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
   if(validated.prompt.startsWith('oc-live-v1:')){
     const {mode}=liveEnvelope(validated.prompt);
     let model=null;
-    if(mode==='review'||mode==='test'||mode==='edit'){
+    if(mode==='review'||mode==='test'||mode==='edit'||mode==='bundle'){
       const listed=run('opencode',['models'],{env:{PATH:process.env.PATH,HOME:home}});
       if(listed.status!==0)throw Error('No model catalog');
       const ids=listed.stdout.trim().split(/\s+/).filter(x=>/^opencode\/[a-z0-9._-]+-free$/.test(x));

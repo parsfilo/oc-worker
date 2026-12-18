@@ -1,5 +1,5 @@
 // Public, one-run control. The model receives no runner credentials, command key or Git access.
-import {snapshot,testPatch,sourcePath,sourceText,sourcePatch} from './live-test.mjs';
+import {bundlePaths,bundlePatch,snapshot,testPatch,sourcePath,sourceText,sourcePatch} from './live-test.mjs';
 import {generateKeyPairSync,createPublicKey,diffieHellman,hkdfSync,createDecipheriv,randomBytes,randomInt} from 'node:crypto';
 import {spawn,execFileSync} from 'node:child_process';
 import {createInterface} from 'node:readline';
@@ -11,6 +11,11 @@ import {join,dirname} from 'node:path';
 
 function requireValue(v){if(!v)throw Error('Invalid live session')}
 export function liveEnvelope(text){
+  const bundle=/^oc-live-v1:bundle:([a-zA-Z0-9_-]{43}):(.+)$/.exec(text);
+  if(bundle){
+    bundlePaths(bundle[2]);
+    return {mode:'bundle',peer:bundle[1],path:bundle[2]};
+  }
   const m=/^oc-live-v1:(offline|review|test|edit):([a-zA-Z0-9_-]{43})(?::(test\/[a-zA-Z0-9_-]{1,80}\.test\.mjs|src\/[a-zA-Z0-9_-]{1,80}\.mjs))?$/.exec(text);
   requireValue(m&&m[0]===text&&(m[1]==='edit'?sourcePath.test(m[3]):m[1]==='test'?m[3]?.startsWith('test/'):!m[3]));
   return {mode:m[1],peer:m[2],path:m[3]};
@@ -66,11 +71,16 @@ export async function manage(task,model,env=process.env,read=readMail){
   // Copy only public application source. Never copy .git, workflow data, instruction files or settings.
   for(const dir of ['src','test'])cpSync('target/'+dir,join(cwd,dir),{recursive:true,filter:p=>!p.includes('.opencode')});
   const before=path?snapshot(cwd):null;
+  const paths=mode==='bundle'?bundlePaths(path):path?[path]:[];
+  const originals=mode==='bundle'?paths.map(p=>{
+    if(sourcePath.test(p))return sourceText(cwd,p);
+    requireValue(!before.has(p));return null;
+  }):null;
   const original=mode==='edit'?sourceText(cwd,path):null;
   if(path)requireValue(model&&before.has('test')&&(original?before.has(path):!before.has(path)));
   const config={permission:{'*':'deny',read:'allow',glob:'allow',grep:'allow',external_directory:'deny'},
     autoupdate:false,share:'disabled',...(model?{enabled_providers:['opencode'],model,small_model:model}:{enabled_providers:[]})};
-  if(path)config.permission.edit={'*':'deny',[path]:'allow',[join(cwd,path)]:'allow'};
+  if(path)config.permission.edit={'*':'deny',...Object.fromEntries(paths.flatMap(p=>[[p,'allow'],[join(cwd,p),'allow']]))};
   const file=join(home,'.config','opencode','opencode.json');
   writeFileSync(file,JSON.stringify(config));
   const port=randomInt(26000,44000),password=randomBytes(32).toString('hex');
@@ -132,7 +142,7 @@ export async function manage(task,model,env=process.env,read=readMail){
           else{
             const resume=c.op!=='queue';
             if(resume)invoked=true;
-            const reply=await post('session/'+id+'/prompt',{text:original?'Edit only the existing file '+path+'. '+c.message:path?'Write only '+path+' as a new test. '+c.message:c.message,delivery:resume?'steer':'queue',resume});
+            const reply=await post('session/'+id+'/prompt',{text:originals?'Change all and only these files (existing source or new tests): '+path+'. '+c.message:original?'Edit only the existing file '+path+'. '+c.message:path?'Write only '+path+' as a new test. '+c.message:c.message,delivery:resume?'steer':'queue',resume});
             requireValue(reply.data.sessionID===id);
             if(resume)paused=false;
           }
@@ -147,7 +157,7 @@ export async function manage(task,model,env=process.env,read=readMail){
       const last=state.events.findLast(e=>e.event.startsWith('session.execution.'));
       if(last?.event==='session.execution.succeeded'&&last.ack===state.ack-1){
         try{
-          const {patch,patchSha256}=original?sourcePatch(cwd,before,path,original):testPatch(cwd,before,path);
+          const {patch,patchSha256}=originals?bundlePatch(cwd,before,paths,originals):original?sourcePatch(cwd,before,path,original):testPatch(cwd,before,path);
           writeFileSync('output/patch.diff',patch,{flag:'wx',mode:0o600});
           proposal={patchAvailable:true,patchSha256,path,validation:'not_run'};
         }catch{proposal.reason='test_output_rejected'}
