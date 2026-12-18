@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync,symlinkSync,linkSync,chmodSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {snapshot,testPatch} from '../src/live-test.mjs';
+import {liveEnvelope} from '../src/live-session.mjs';
+
+const file='test/new.test.mjs';
+function setup(t){
+  const root=mkdtempSync(join(tmpdir(),'live-test-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(join(root,'test'));
+  const old=join(root,'test/old.test.mjs');
+  writeFileSync(old,'original\n');
+  const before=snapshot(root);
+  return {old,path:join(root,file),patch:()=>testPatch(root,before,file)};
+}
+test('only test mode binds a new test path',()=>{
+  const key='a'.repeat(43);
+  const prefix='oc-live-v1:test:'+key+':';
+  assert.equal(liveEnvelope(prefix+file).path,file);
+  for(const bad of ['',file+'\n','test/../'+file,'src/x.test.mjs','test/foo.js'])
+    assert.throws(()=>liveEnvelope(prefix+bad));
+  for(const mode of ['review','offline'])assert.throws(()=>liveEnvelope(prefix.replace('test:',mode+':')+file));
+});
+test('export exactly one new file and reject other edits',t=>{
+  const {path,old,patch}=setup(t);
+  assert.throws(patch);
+  writeFileSync(path,'ok\n');
+  assert.match(patch().patch,/\+ok\n$/);
+  writeFileSync(old,'changed\n');
+  assert.throws(patch);
+  rmSync(old);
+  assert.throws(patch);
+});
+test('reject aliases, malformed bytes and executable output',t=>{
+  const {path,old,patch}=setup(t);
+  for(const link of [symlinkSync,linkSync]){
+    link(old,path);assert.throws(patch);rmSync(path);
+  }
+  for(const data of ['',Buffer.from([255,10]),'a\0\n','no newline','x'.repeat(18000)+'\n','a\n'.repeat(8000)]){
+    writeFileSync(path,data);assert.throws(patch);
+  }
+  writeFileSync(path,'ok\n');chmodSync(path,0o755);assert.throws(patch);
+});
