@@ -62,3 +62,27 @@ export function sourcePatch(root,before,path,original){
   requireSafe(Buffer.byteLength(patch)<=20000);
   return {patch,patchSha256:hash(patch)};
 }
+
+export function bundlePaths(value){
+  const paths=value.split(',');
+  requireSafe(paths.length>=2&&paths.length<=6&&new Set(paths).size===paths.length);
+  requireSafe(paths.every(p=>sourcePath.test(p)||/^test\/[a-zA-Z0-9_-]{1,80}\.test\.mjs$/.test(p)));
+  return paths;
+}
+export function bundlePatch(root,before,paths,originals){
+  const after=snapshot(root);
+  for(const [name,value] of before)if(!paths.includes(name))requireSafe(after.get(name)===value);
+  for(const name of after.keys())requireSafe(before.has(name)||paths.includes(name));
+  const patch=paths.map((p,i)=>{
+    const baseline=new Map(after);
+    if(sourcePath.test(p)){
+      baseline.set(p,before.get(p));
+      return sourcePatch(root,baseline,p,originals[i]).patch;
+    }
+    requireSafe(!before.has(p));
+    baseline.delete(p);
+    return testPatch(root,baseline,p).patch;
+  }).join('');
+  requireSafe(Buffer.byteLength(patch)<=20000);
+  return {patch,patchSha256:hash(patch)};
+}
