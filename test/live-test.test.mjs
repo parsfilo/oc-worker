@@ -44,3 +44,24 @@ test('reject aliases, malformed bytes and executable output',t=>{
   }
   writeFileSync(path,'ok\n');chmodSync(path,0o755);assert.throws(patch);
 });
+
+import {sourcePatch,sourceText} from '../src/live-test.mjs';
+test('source edits require an existing bound module, unchanged peers and original bytes',t=>{
+  const root=mkdtempSync(join(tmpdir(),'source-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const path='src/catalog.mjs',file=join(root,path),key='x'.repeat(43);
+  const input='oc-live-v1:edit:'+key+':'+path;
+  assert.equal(liveEnvelope(input).path,path);
+  for(const bad of [input.replace('edit','test'),input.replace('edit','review'),input.replace(path,'test/a.test.mjs'),input.replace(path,'src/../a.mjs')])
+    assert.throws(()=>liveEnvelope(bad));
+  mkdirSync(join(root,'src'));
+  assert.throws(()=>sourceText(root,path));
+  writeFileSync(file,'first\nlast\n');
+  const before=snapshot(root),original=sourceText(root,path),patch=()=>sourcePatch(root,before,path,original);
+  assert.throws(patch);
+  writeFileSync(file,'first\nmiddle\nlast\n');
+  assert.match(patch().patch,/ first\n\+middle\n last\n$/);
+  assert.throws(()=>sourcePatch(root,before,path,'wrong\n'));
+  writeFileSync(join(root,'extra'),'extra');
+  assert.throws(patch);
+});
