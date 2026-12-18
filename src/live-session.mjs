@@ -1,4 +1,5 @@
 // Public, one-run control. The model receives no runner credentials, command key or Git access.
+import {snapshot,testPatch} from './live-test.mjs';
 import {generateKeyPairSync,createPublicKey,diffieHellman,hkdfSync,createDecipheriv,randomBytes,randomInt} from 'node:crypto';
 import {spawn,execFileSync} from 'node:child_process';
 import {createInterface} from 'node:readline';
@@ -10,9 +11,9 @@ import {join,dirname} from 'node:path';
 
 function requireValue(v){if(!v)throw Error('Invalid live session')}
 export function liveEnvelope(text){
-  const m=/^oc-live-v1:(offline|review):([a-zA-Z0-9_-]{43})$/.exec(text);
-  requireValue(m);
-  return {mode:m[1],peer:m[2]};
+  const m=/^oc-live-v1:(offline|review|test):([a-zA-Z0-9_-]{43})(?::(test\/[a-zA-Z0-9_-]{1,80}\.test\.mjs))?$/.exec(text);
+  requireValue(m&&m[0]===text&&((m[1]==='test')===!!m[3]));
+  return {mode:m[1],peer:m[2],path:m[3]};
 }
 export function derive(privateKey,peer,scope){
   const publicKey=createPublicKey({key:{kty:'OKP',crv:'X25519',x:peer},format:'jwk'});
@@ -46,7 +47,7 @@ function readMail(repo,run){
 }
 const accepted=/^session\.(?:inbox\.(?:enqueued|delivered|cancelled)|execution\.(?:started|failed|interrupted|succeeded)|step\.(?:started|ended|failed)|text\.started|skill\.activated)$/;
 export async function manage(task,model,env=process.env,read=readMail){
-  const {mode,peer}=liveEnvelope(task.prompt);
+  const {mode,peer,path}=liveEnvelope(task.prompt);
   const run=env.GITHUB_RUN_ID,repo=task.repository;
   requireValue(env.GITHUB_RUN_ATTEMPT==='1'&&/^\d{1,16}$/.test(run)&&env.GITHUB_REF==='refs/heads/main'&&
     repo===env.GITHUB_REPOSITORY&&task.sha===env.GITHUB_SHA&&task.profile==='developer'&&!task.qualityEnvelope);
@@ -64,8 +65,11 @@ export async function manage(task,model,env=process.env,read=readMail){
   mkdirSync(cwd);mkdirSync(join(home,'.config','opencode'),{recursive:true});
   // Copy only public application source. Never copy .git, workflow data, instruction files or settings.
   for(const dir of ['src','test'])cpSync('target/'+dir,join(cwd,dir),{recursive:true,filter:p=>!p.includes('.opencode')});
+  const before=path?snapshot(cwd):null;
+  if(path)requireValue(model&&before.has('test')&&!before.has(path));
   const config={permission:{'*':'deny',read:'allow',glob:'allow',grep:'allow',external_directory:'deny'},
     autoupdate:false,share:'disabled',...(model?{enabled_providers:['opencode'],model,small_model:model}:{enabled_providers:[]})};
+  if(path)config.permission.edit={'*':'deny',[path]:'allow',[join(cwd,path)]:'allow'};
   const file=join(home,'.config','opencode','opencode.json');
   writeFileSync(file,JSON.stringify(config));
   const port=randomInt(26000,44000),password=randomBytes(32).toString('hex');
@@ -127,7 +131,7 @@ export async function manage(task,model,env=process.env,read=readMail){
           else{
             const resume=c.op!=='queue';
             if(resume)invoked=true;
-            const reply=await post('session/'+id+'/prompt',{text:c.message,delivery:resume?'steer':'queue',resume});
+            const reply=await post('session/'+id+'/prompt',{text:path?'Write only '+path+' as a new test. '+c.message:c.message,delivery:resume?'steer':'queue',resume});
             requireValue(reply.data.sessionID===id);
             if(resume)paused=false;
           }
@@ -137,8 +141,19 @@ export async function manage(task,model,env=process.env,read=readMail){
       if(!stopped&&!failed)await delay(4500);
     }
     state.ended=true;record(failed?'failed':stopped?'stopped':'expired');
+    let proposal={patchAvailable:false};
+    if(path&&stopped&&!failed&&invoked){
+      const last=state.events.findLast(e=>e.event.startsWith('session.execution.'));
+      if(last?.event==='session.execution.succeeded'&&last.ack===state.ack-1){
+        try{
+          const {patch,patchSha256}=testPatch(cwd,before,path);
+          writeFileSync('output/patch.diff',patch,{flag:'wx',mode:0o600});
+          proposal={patchAvailable:true,patchSha256,path,validation:'not_run'};
+        }catch{proposal.reason='test_output_rejected'}
+      }
+    }
     return {version:1,mode:'live',profile:'developer',repository:repo,sha:task.sha,model,modelExecuted:invoked,
-      status:failed?'failed':stopped?'stopped':'expired',live:state,patchAvailable:false};
+      status:failed?'failed':stopped?'stopped':'expired',live:state,...proposal};
   }finally{
     child.kill('SIGKILL');rmSync(home,{recursive:true,force:true});
   }
