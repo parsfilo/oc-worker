@@ -1,5 +1,5 @@
 import {manage,liveEnvelope} from './live-session.mjs';
-import {authorizeInstallation} from './installation.mjs';
+import {installationScope,defaultScope} from './installation.mjs';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, join } from 'node:path';
@@ -12,7 +12,6 @@ import { createTelemetrySink, streamOpenCode } from './telemetry.mjs';
 import {decodeEnvelope} from './public-quality.mjs';
 import {createQualitySession} from './quality-live-mcp.mjs';
 
-const allowedOwners = new Set(['oaslananka','parsfilo']);
 export function requireDeveloperRules(report){
   if(report?.version!==1||report.profile!=='developer'||report.policyVersion!==1||
     report.rulesVerified!==true||report.runtimeRegistrationVerified!==true||
@@ -20,13 +19,13 @@ export function requireDeveloperRules(report){
     !Array.isArray(report.warnings)||report.warnings.length)
     throw new Error('Developer profile rules were not verified');
 }
-export function validateTask(raw) {
+export function validateTask(raw,scope=defaultScope) {
   const mode=raw.mode??'bootstrap';
   if(!['bootstrap','smoke','task','telemetry-probe'].includes(mode)) throw new TypeError('Invalid run mode');
   const profile=validateProfile(getProfile(raw.profile??'developer'));
   const repository=raw.repository??'parsfilo/oc-worker';
   const match=/^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)$/.exec(repository);
-  if(!match || (!allowedOwners.has(match[1])&&repository!=='MakerParsDev/oc-worker')) throw new TypeError('Target owner is not authorized');
+  if(!match || (!scope.owners.has(match[1])&&!scope.repositories.has(repository))) throw new TypeError('Target owner is not authorized');
   if(raw.sha && !/^[a-f0-9]{40}$/.test(raw.sha)) throw new TypeError('Target ref must be a full SHA');
   const prompt=raw.prompt??'';
   if(typeof prompt!=='string' || prompt.length>1800 || /gh[pousr]_|github_pat_|mul_[a-zA-Z0-9]{12}|-----BEGIN|doppler_[A-Za-z0-9]+/i.test(prompt))
@@ -40,7 +39,7 @@ export function validateTask(raw) {
   const qualityEnvelope=raw.qualityEnvelope??'';
   if(prompt.startsWith('oc-live-v1:')){
     const request=liveEnvelope(prompt);
-    if(mode!=='task'||!raw.sha||!['parsfilo/oc-worker','MakerParsDev/oc-worker'].includes(repository)||
+    if(mode!=='task'||!raw.sha||!scope.workers.has(repository)||
       profile.name!=='developer'||qualityEnvelope||(request.mode==='offline'&&model!=='auto'))
       throw new TypeError('Invalid live scope');
   }
@@ -132,8 +131,8 @@ export function summarizeQualityProbe(reply,envelope){
  }catch{return {verified:false,reason:'evidence_unverified',providers:[]};}
 }
 export async function runTask(task,{root=resolve('.'),target=resolve('target'),home=process.env.OC_WORKER_HOME,run=exec,
-  catalog=fetchCatalog, runModel=streamOpenCode, sinkFactory=createTelemetrySink,pause=delay}={}) {
-  const validated=validateTask(task);
+  catalog=fetchCatalog, runModel=streamOpenCode, sinkFactory=createTelemetrySink,pause=delay,scope=defaultScope}={}) {
+  const validated=validateTask(task,scope);
   if(!home)throw new TypeError('Missing private worker home');
   const output=join(root,'output');
   mkdirSync(output,{recursive:true});
@@ -264,11 +263,11 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const args=process.argv.slice(2);
   try{
-    if(process.env.GITHUB_ACTIONS==='true')authorizeInstallation(process.env);
+    const scope=process.env.GITHUB_ACTIONS==='true'?installationScope(process.env):defaultScope;
     if(args[0]==='validate'){
       const task=validateTask({mode:process.env.OC_MODE,profile:process.env.OC_PROFILE,
         repository:process.env.OC_TARGET_REPO,sha:process.env.OC_TARGET_SHA,
-        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE});
+        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE},scope);
       console.log(JSON.stringify({valid:true,mode:task.mode,profile:task.profile}));
     }else if(args[0]==='run'){
       const output=resolve('output');
@@ -279,7 +278,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
       }
       const result=await runTask({mode:process.env.OC_MODE,profile:process.env.OC_PROFILE,
         repository:process.env.OC_TARGET_REPO,sha:process.env.OC_TARGET_SHA,
-        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE});
+        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE},{scope});
       writeFileSync(join(output,'result.json'),JSON.stringify(result,null,2)+'\n');
       console.log(JSON.stringify({status:result.status,model:result.model,patchAvailable:result.patchAvailable}));
       if(result.mode!=='live'&&!['bootstrap_verified','telemetry_probe_verified','succeeded','no_changes'].includes(result.status))process.exitCode=2;

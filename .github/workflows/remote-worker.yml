@@ -74,6 +74,7 @@ jobs:
           OC_PROFILE: ${{ inputs.profile }}
           OC_TARGET_REPO: ${{ inputs.target_repository || github.repository }}
           OC_TARGET_SHA: ${{ inputs.target_sha }}
+          OC_TARGET_OWNERS: ${{ vars.OC_TARGET_OWNERS }}
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}
           OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
@@ -136,6 +137,7 @@ jobs:
           OC_PROFILE: ${{ inputs.profile }}
           OC_TARGET_REPO: ${{ inputs.target_repository || github.repository }}
           OC_TARGET_SHA: ${{ inputs.target_sha }}
+          OC_TARGET_OWNERS: ${{ vars.OC_TARGET_OWNERS }}
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}
           OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
