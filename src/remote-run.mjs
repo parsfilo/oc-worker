@@ -321,6 +321,10 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
   }
   return result;
 }
+export function workerExitCode({mode,profile,status}){
+  if(mode==='task'&&profile==='review'&&status==='review_completed')return 0;
+  return mode==='live'||['bootstrap_verified','telemetry_probe_verified','succeeded','no_changes'].includes(status)?0:2;
+}
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const args=process.argv.slice(2);
   try{
@@ -344,7 +348,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
         prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,runtimeDigest:process.env.OC_RUNTIME_DIGEST,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE},{scope});
       writeFileSync(join(output,'result.json'),JSON.stringify(result,null,2)+'\n');
       console.log(JSON.stringify({status:result.status,model:result.model,patchAvailable:result.patchAvailable}));
-      if(result.mode!=='live'&&!['bootstrap_verified','telemetry_probe_verified','succeeded','no_changes'].includes(result.status))process.exitCode=2;
+      process.exitCode=workerExitCode(result);
     }else throw new TypeError('Usage: node src/remote-run.mjs validate|run');
   }catch(error){console.error('Worker failed: '+error.message);process.exitCode=1;}
 }
