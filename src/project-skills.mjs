@@ -1,4 +1,4 @@
-import {configuredSkillIds} from './runtime-selection.mjs';
+import {configuredTaskRuntime} from './runtime-selection.mjs';
 import {copyFileSync,existsSync,lstatSync,mkdirSync,readFileSync,appendFileSync,writeFileSync} from 'node:fs';
 import {join,resolve,relative} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -7,7 +7,8 @@ import {getProfile,validateProfile} from './profiles.mjs';
 export function stageProjectSkills(profileName,{target=resolve('target'),root=resolve('.'),home=process.env.OC_WORKER_HOME??process.env.HOME,env=process.env}={}){
  if(typeof home!=='string' || !home)throw new Error('Isolated worker HOME required');
  const p=validateProfile(getProfile(profileName));
- const skillIds=configuredSkillIds(p,root,env);
+ const selection=configuredTaskRuntime(p,root,env);
+ const skillIds=selection?.ids??p.skills;
  const checkout=resolve(target);
  const gitDir=join(checkout,'.git');
  if(!existsSync(gitDir)||!lstatSync(gitDir).isDirectory() || lstatSync(checkout).isSymbolicLink())
@@ -15,6 +16,13 @@ export function stageProjectSkills(profileName,{target=resolve('target'),root=re
  for(const segment of ['.opencode',join('.opencode','skills')]){
    const path=join(checkout,segment);
    if(existsSync(path)&&!lstatSync(path).isDirectory())throw new Error('Project skill path is not a directory');
+ }
+ if(selection){
+   const blocked=['opencode.json','opencode.jsonc','.opencode/opencode.jsonc','.opencode/plugins','.opencode/plugin','.opencode/agents','.opencode/agent'];
+   for(const name of blocked){
+     try{lstatSync(join(checkout,name));throw new Error('Repository OpenCode config is not permitted with a selected runtime');}
+     catch(error){if(error.code!=='ENOENT')throw error;}
+   }
  }
  const base=join(checkout,'.opencode','skills','worker');
  const projectConfig=join(checkout,'.opencode','opencode.json');

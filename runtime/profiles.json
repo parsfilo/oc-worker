@@ -15,6 +15,20 @@
       ],
       "mcp": []
     },
+    "maintenance": {
+      "agent": "build",
+      "mode": "edit",
+      "skills": [
+        "quality-feedback",
+        "repo-assurance",
+        "repository-audit"
+      ],
+      "tools": [
+        "git",
+        "node"
+      ],
+      "mcp": []
+    },
     "review": {
       "agent": "plan",
       "mode": "read",

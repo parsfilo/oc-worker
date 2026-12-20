@@ -1,5 +1,5 @@
-import {configuredSkillIds} from './runtime-selection.mjs';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
+import {configuredTaskRuntime,scopeMcpConfig} from './runtime-selection.mjs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -7,13 +7,15 @@ import { getProfile, validateProfile } from './profiles.mjs';
 import {decodeEnvelope} from './public-quality.mjs';
 
 // Ordinary developer tasks edit files. Validation belongs to the runner.
-export function developerRules(){
+export function developerRules(selection){
   const rule=(action,resource='*',effect='allow')=>({action,resource,effect});
   return [
     rule('*','*','deny'),
-    rule('read'),rule('glob'),rule('grep'),rule('edit'),
-    rule('skill','quality-feedback'),rule('skill','repo-assurance'),
-    rule('shell','git status --short'),rule('shell','git diff --stat'),
+    rule('read'),rule('glob'),rule('grep'),
+    ...(selection?.mode==='read'?[]:[rule('edit')]),
+    ...(selection?.ids??['quality-feedback','repo-assurance']).map(id=>rule('skill',id)),
+    ...(selection?.mode==='read'?[]:[rule('shell','git status --short'),rule('shell','git diff --stat')]),
+    ...(selection?.mcp?.length?[rule('repo-scope_current')]:[]),
     ...['.git/*','.github/workflows/*','.opencode/*','opencode.json','opencode.jsonc',
       '.env','.env.*','*/.env','*/.env.*'].flatMap(path=>[rule('edit',path,'deny'),rule('read',path,'deny')]),
     rule('external_directory','*','deny')
@@ -55,9 +57,17 @@ export function prepareProfile(name, {home, root, execute=run, env=process.env}=
   if(typeof home!=='string' || !home || typeof root!=='string' || !root)
     throw new TypeError('Missing isolated home or source root');
   const {profile,commands}=buildPlan(name);
-  const skillIds=configuredSkillIds(profile,root,env);
+  const selection=configuredTaskRuntime(profile,root,env);
+  const skillIds=selection?.ids??profile.skills;
   const isolated=resolve(home);
-  mkdirSync(join(isolated,'.config','opencode','skills'),{recursive:true,mode:0o700});
+  const cfg=join(isolated,'.config','opencode');
+  if(selection&&existsSync(cfg)&&readdirSync(cfg).length)throw Error('Selected runtime requires a fresh OpenCode configuration directory');
+  mkdirSync(join(cfg,'skills'),{recursive:true,mode:0o700});
+  for(const id of selection?.plugins??[]){
+    const dest=join(cfg,'plugins',id);
+    mkdirSync(dest,{recursive:true,mode:0o700});
+    copyFileSync(join(resolve(root),'runtime','plugins',id,'index.ts'),join(dest,'index.ts'));
+  }
   const runtimeEnv={...env,HOME:isolated,PATH:[
     join(isolated,'.venvs','zizmor','bin'),join(isolated,'go','bin'),env.PATH??''].join(process.platform==='win32'?';':':')};
   const tools=[];
@@ -89,13 +99,14 @@ export function prepareProfile(name, {home, root, execute=run, env=process.env}=
   }
   const mcp={};
   for(const id of profile.mcp) mcp[id]=mcpSpecs[id].config;
+  if(selection?.mcp.length)mcp['repo-scope']=scopeMcpConfig(resolve(root),selection.target,name);
   if(env.OC_QUALITY_ENVELOPE){
     decodeEnvelope(env.OC_QUALITY_ENVELOPE);
     if(name!=='developer')throw new Error('Quality scope requires developer profile');
     mcp['quality-live']={type:'local',codemode:false,command:[process.execPath,join(resolve(root),'src','quality-live-mcp.mjs'),env.OC_QUALITY_ENVELOPE],timeout:50000};
   }
   const config={...Object.keys(mcp).length?{mcp:{servers:mcp}}:{},skills:[join(isolated,'.config','opencode','skills')],permissions:[{action:'external_directory',resource:'*',effect:'deny'}]};
-  if(name==='developer'&&!env.OC_QUALITY_ENVELOPE)config.permissions=developerRules();
+  if((name==='developer'||selection)&&!env.OC_QUALITY_ENVELOPE)config.permissions=developerRules(selection);
   const location=join(isolated,'.config','opencode','opencode.json');
   writeFileSync(location,JSON.stringify(config,null,2)+'\n',{mode:0o600});
   return {name,agent:profile.agent,mode:profile.mode,home:isolated,tools,skills,

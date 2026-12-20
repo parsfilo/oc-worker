@@ -10,7 +10,7 @@ const shaPattern=/^[a-f0-9]{40}$/;
 const idPattern=/^\d{1,16}$/;
 const peerPattern=/^[a-zA-Z0-9_-]{43}$/;
 
-export async function workerManaged({peer,approved,model,target,output,env,protocol,spawnServer=spawn}){
+export async function workerManaged({peer,approved,model,target,output,env,protocol,verifyRuntime,spawnServer=spawn}){
   const repo=env.GITHUB_REPOSITORY,headSha=env.GITHUB_SHA,runId=env.GITHUB_RUN_ID;
   if(env.GITHUB_ACTIONS!=='true'||env.GITHUB_REF!=='refs/heads/main'||env.GITHUB_RUN_ATTEMPT!=='1'||
     !repoPattern.test(repo??'')||!shaPattern.test(headSha??'')||!idPattern.test(runId??'')||
@@ -41,6 +41,7 @@ export async function workerManaged({peer,approved,model,target,output,env,proto
   try{
     connection=await openManagedSession({endpoint:'http://127.0.0.1:'+port+'/api/',headers});
     if(failed)throw Error('Managed OpenCode process failed');
+    if(verifyRuntime)await verifyRuntime({url:'http://127.0.0.1:'+port,password});
     const readCommands=async()=>{
       const packet=protocol.readMail(repo,runId);
       if(!packet)return null;

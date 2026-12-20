@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {getProfile,validateProfile,listProfiles} from '../src/profiles.mjs';
-test('all profiles have a pinned runtime and valid role',()=>{assert.equal(listProfiles().length,6);for(const p of listProfiles())assert.equal(p.runtime.openCodeVersion,'2.5.1');});
+test('all profiles have a pinned runtime and valid role',()=>{assert.deepEqual(listProfiles().map(x=>x.name).sort(),['ci','dependencies','developer','maintenance','qa','review','ui']);for(const p of listProfiles())assert.equal(p.runtime.openCodeVersion,'2.5.1');});
 test('review and QA are read-only',()=>{for(const name of ['review','qa']){const p=getProfile(name);assert.equal(p.agent,'plan');assert.equal(p.mode,'read');}});
 test('UI profile specifies browser tooling',()=>{const p=getProfile('ui');assert.ok(p.tools.includes('playwright'));assert.ok(p.mcp.includes('chrome-devtools'));});
 test('unknown profiles are rejected',()=>{for(const name of ['__proto__','constructor','../ui','unknown'])assert.throws(()=>getProfile(name));});

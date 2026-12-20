@@ -3,7 +3,7 @@ import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 const kinds=new Set(['step_start','step_finish','tool_use','tool_result','tool','text','reasoning','error','session_start','session_end']);
-const tools=new Set(['execute','shell','bash','read','write','edit','patch','glob','grep','skill','task','list','question','todo','todowrite','webfetch','websearch']);
+const tools=new Set(['execute','shell','bash','read','write','edit','patch','glob','grep','skill','task','list','question','todo','todowrite','webfetch','websearch','repo-scope_current']);
 const browser=new Set(['new_page','navigate_page','list_pages','select_page','take_snapshot','click','evaluate_script','press_key','wait_for','take_screenshot','close_page','fill','hover','scroll','resize_page','list_console_messages','list_network_requests']);
 const states=new Set(['completed','error','running','pending']);
 export const MAX_BATCHES=36, MAX_EVENTS=2000, MAX_BYTES=512*1024;

@@ -31,3 +31,9 @@ test('invalid or oversized source and invalid timestamps fail closed',()=>{
  assert.throws(()=>createSnapshot('invalid\n',id));
  assert.throws(()=>createSnapshot(event('step_start',{at:'unknown'}),id));
 });
+
+test('approved repository scope tool keeps a safe name but no tool input',()=>{
+ const snap=createSnapshot(event('tool_use',{tool:'repo-scope_current',toolStatus:'completed',input:'sensitive'}),id);
+ assert.equal(snap.events[0].tool,'repo-scope_current');
+ assert.equal('input' in snap.events[0],false);
+});
