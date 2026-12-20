@@ -16,9 +16,10 @@ test('result is preserved and action versions are pinned',()=>{
  assert.match(workflow,/checkout@[a-f0-9]{40}/);
 });
 
-test('runtime profile uses the actual ephemeral runner HOME',()=>{
+test('runtime profile uses the fresh isolated runner HOME',()=>{
  assert.match(workflow,/id: runtime/);
- assert.match(workflow,/printf 'home=%s\\n' "\$HOME"/);
+ assert.match(workflow,/mktemp -d .*oc-home[.]XXXXXX/);
+ assert.match(workflow,/printf 'home=%s\\n' "\$isolated"/);
  assert.doesNotMatch(workflow,/OC_WORKER_HOME: \$\{\{ runner\.temp \}\}/);
  assert.ok((workflow.match(/OC_WORKER_HOME: \$\{\{ steps\.runtime\.outputs\.home \}\}/g)??[]).length>=3);
 });

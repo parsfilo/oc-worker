@@ -1,4 +1,4 @@
-import {configuredSkillIds} from './runtime-selection.mjs';
+import {configuredTaskRuntime,scopeMcpConfig} from './runtime-selection.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {developerRules} from './bootstrap.mjs';
 import {spawn,spawnSync} from 'node:child_process';
@@ -55,16 +55,18 @@ function poll(run,args,{env,cwd,attempts,pause,deadline},check){
 }
 const pauseSync=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Math.max(0,ms));
 export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd=resolve('target'),
-  serverUrl,root=resolve('.'),env:baseEnv=process.env,attempts=1,pause=pauseSync,deadline=Date.now()+60000}={}){
+  serverUrl,managedModel,root=resolve('.'),env:baseEnv=process.env,attempts=1,pause=pauseSync,deadline=Date.now()+60000}={}){
   if(typeof home!=='string' || !home)throw new Error('Worker home missing');
   const profile=validateProfile(getProfile(name));
-  const skillIds=configuredSkillIds(profile,root,baseEnv);
+  const selection=configuredTaskRuntime(profile,root,baseEnv);
+  const skillIds=selection?.ids??profile.skills;
+  if(selection?.mcp.length)profile.mcp.push(...selection.mcp);
   if(baseEnv.OC_QUALITY_ENVELOPE){if(name!=='developer')throw new Error('Unexpected quality scope');profile.mcp.push('quality-live');}
   const env=profileEnv(home,baseEnv);
   const flags=serverUrl?['--server',serverUrl]:['--standalone'];
   const options={env,cwd,attempts,pause,deadline};
   const warnings=[];
-  const restricted=name==='developer'&&!baseEnv.OC_QUALITY_ENVELOPE;
+  const restricted=(name==='developer'||selection)&&!baseEnv.OC_QUALITY_ENVELOPE;
   let rulesVerified=false;
   let connectedMcp=[];
   if(profile.mcp.length){
@@ -73,6 +75,19 @@ export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd
     connectedMcp=servers.value;
     if(connectedMcp.length!==profile.mcp.length)
       warnings.push(servers.unavailable?'mcp_probe_unavailable':'mcp_disconnected');
+  }
+  const registeredPlugins=selection?.plugins??[];
+  let loadedPlugins=[];
+  if(registeredPlugins.length){
+    const result=poll(run,['plugin','list',...flags],options,output=>{
+      const listed=clean(output).trim().split(/\r?\n/).filter(x=>!/^[\s]*ID\s+VERSION\s+SOURCE/.test(x));
+      const wanted=registeredPlugins.map(id=>[id,'local',join(home,'.config','opencode','plugins',id)]);
+      if(listed.length!==wanted.length||!wanted.every(row=>listed.some(line=>line.trim().split(/\s+/,2).join(' ')===row.slice(0,2).join(' ')&&line.trimEnd().endsWith(' '+row[2]))))
+        throw Error('Pinned plugin registration mismatch');
+      return registeredPlugins;
+    });
+    loadedPlugins=result.value;
+    if(loadedPlugins.length!==registeredPlugins.length)warnings.push('plugin_registry_unverified');
   }
   const skills=poll(run,['api',...flags,'skill.list','--param',
     'location[directory]='+cwd],options,output=>verifySkillOutput(output,skillIds));
@@ -98,12 +113,16 @@ export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd
       configEvidence.projectLoaded=Boolean(project);
       configEvidence.globalLoaded=Boolean(exact(globalPath));
       if(restricted){
-        const expected=developerRules();
+        const expected=developerRules(selection);
+        const servers=selection?.mcp.length?{'repo-scope':scopeMcpConfig(resolve(root),selection.target,name)}:{};
         const documents=sources.filter(item=>item?.type==='document');
         rulesVerified=[globalPath,projectPath].every(path=>isDeepStrictEqual(exact(path)?.info?.permissions,expected))&&
           documents.every(item=>{
             const info=item.info??{};
-            return !Object.keys(info.mcp?.servers??{}).length&&!Object.keys(info.agents??{}).length&&
+            const pinnedTitle=typeof managedModel==='string'&&/^opencode\/[a-z0-9._-]+$/.test(managedModel)&&item.path==null&&
+              isDeepStrictEqual(info.agents,{title:{model:{providerID:'opencode',model:managedModel.slice(9)}}});
+            return isDeepStrictEqual(info.mcp?.servers??{},[globalPath,projectPath].includes(resolve(item.path??'.'))?servers:{})&&
+              (pinnedTitle||!Object.keys(info.agents??{}).length)&&!info.plugins?.length&&!info.plugin?.length&&
               (!info.permissions?.length||isDeepStrictEqual(info.permissions,expected));
           });
       }
@@ -120,12 +139,12 @@ export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd
   }else warnings.push('config_api_unavailable');
   if(restricted&&!rulesVerified)warnings.push('developer_rules_unverified');
   const runtimeRegistrationVerified=(!restricted||rulesVerified)&&discoveredSkills.length===skillIds.length &&
-    connectedMcp.length===profile.mcp.length && configEvidence.projectLoaded &&
+    connectedMcp.length===profile.mcp.length && loadedPlugins.length===registeredPlugins.length && configEvidence.projectLoaded &&
     configEvidence.hasMcpConfig && configEvidence.skillsConfigured &&
     configEvidence.instructionsConfigured;
   return {version:1,profile:name,discoveredSkills,connectedMcp,
     installedSkillIds:skillIds,
-    expectedMcp:profile.mcp,runtimeRegistrationVerified,
+    expectedMcp:profile.mcp,...(selection?{loadedPlugins}:{}),runtimeRegistrationVerified,
     registrationStatus:runtimeRegistrationVerified?'verified':'partial',
     ...(restricted?{policyVersion:1,rulesVerified}:{}),
     configEvidence,warnings,modelExecuted:false};

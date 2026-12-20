@@ -18,6 +18,7 @@ on:
         type: choice
         options:
           - developer
+          - maintenance
           - review
           - qa
           - ui
@@ -112,8 +113,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$HOME"
-          printf 'home=%s\n' "$HOME" >> "$GITHUB_OUTPUT"
+          isolated="$(mktemp -d "${RUNNER_TEMP:?}/oc-home.XXXXXX")"
+          printf 'home=%s\n' "$isolated" >> "$GITHUB_OUTPUT"
       - name: Prepare isolated profile
         env:
           OC_PROFILE: ${{ inputs.profile }}

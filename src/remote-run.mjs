@@ -1,3 +1,4 @@
+import {verifyProfile} from './profile-verify.mjs';
 import {verifyTaskRuntime,selectTaskRuntime} from './runtime-selection.mjs';
 import {manage,liveEnvelope,derive,decode,readMail} from './live-session.mjs';
 import {workerManaged} from './managed-worker/worker.mjs';
@@ -14,10 +15,10 @@ import { createTelemetrySink, streamOpenCode } from './telemetry.mjs';
 import {decodeEnvelope} from './public-quality.mjs';
 import {createQualitySession} from './quality-live-mcp.mjs';
 
-export function requireDeveloperRules(report){
-  if(report?.version!==1||report.profile!=='developer'||report.policyVersion!==1||
+export function requireDeveloperRules(report,profile='developer',mcp=[],plugins=null){
+  if(report?.version!==1||report.profile!==profile||report.policyVersion!==1||
     report.rulesVerified!==true||report.runtimeRegistrationVerified!==true||
-    !Array.isArray(report.connectedMcp)||report.connectedMcp.length||
+    JSON.stringify(report.connectedMcp)!==JSON.stringify(mcp)||(plugins?.length&&JSON.stringify(report.loadedPlugins)!==JSON.stringify(plugins))||
     !Array.isArray(report.warnings)||report.warnings.length)
     throw new Error('Developer profile rules were not verified');
 }
@@ -34,11 +35,11 @@ export function validateTask(raw,scope=defaultScope) {
   const managed=/^oc-task-v1:([a-zA-Z0-9_-]{43}):([\s\S]+)$/.exec(rawPrompt);
   if(rawPrompt.startsWith('oc-task-v1:')&&!managed)throw new TypeError('Invalid managed task');
   const prompt=managed?managed[2]:rawPrompt;
-  if(managed&&(mode!=='task'||profile.name!=='developer'||raw.qualityEnvelope||prompt.startsWith('oc-live-v1:')))
+  if(managed&&(mode!=='task'||!['developer','maintenance'].includes(profile.name)||raw.qualityEnvelope||prompt.startsWith('oc-live-v1:')))
     throw new TypeError('Invalid managed task scope');
   if(typeof prompt!=='string' || prompt.length>1800 || /gh[pousr]_|github_pat_|mul_[a-zA-Z0-9]{12}|-----BEGIN|doppler_[A-Za-z0-9]+/i.test(prompt))
     throw new TypeError('Invalid public task description');
-  if(mode==='task' && (!raw.sha || !prompt.trim() || profile.mode!=='edit'))
+  if(mode==='task' && (!raw.sha || !prompt.trim() || (profile.mode!=='edit'&&!(profile.name==='review'&&raw.runtimeDigest))))
     throw new TypeError('Editing requires a public task, exact SHA and editing profile');
   if(mode==='smoke' && prompt) throw new TypeError('Smoke prompt is fixed');
   if(mode==='telemetry-probe' && (prompt || repository!=='parsfilo/oc-worker' || !raw.sha || profile.name!=='developer')) throw new TypeError('Invalid telemetry probe scope');
@@ -58,8 +59,9 @@ export function validateTask(raw,scope=defaultScope) {
       throw new TypeError('Quality scope does not match task');
   }else if(typeof qualityEnvelope!=='string')throw new TypeError('Invalid quality envelope');
   const runtimeDigest=raw.runtimeDigest??'';
+  if(profile.name==='maintenance'&&!runtimeDigest)throw new TypeError('Maintenance requires an attested runtime');
   if(typeof runtimeDigest!=='string'||(runtimeDigest&&(!/^[a-f0-9]{64}$/.test(runtimeDigest)||mode!=='task'||
-    profile.name!=='developer'||qualityEnvelope||prompt.startsWith('oc-live-v1:'))))
+    !['developer','maintenance','review'].includes(profile.name)||qualityEnvelope||prompt.startsWith('oc-live-v1:'))))
     throw new TypeError('Invalid selected task runtime');
   return {mode,profile:profile.name,repository,sha:raw.sha??'',prompt,model,...(runtimeDigest?{runtimeDigest}:{}),...(managed?{managedPeer:managed[1]}:{}),...(qualityEnvelope?{qualityEnvelope}:{})};
 }
@@ -143,7 +145,7 @@ export function summarizeQualityProbe(reply,envelope){
  }catch{return {verified:false,reason:'evidence_unverified',providers:[]};}
 }
 export async function runTask(task,{root=resolve('.'),target=resolve('target'),home=process.env.OC_WORKER_HOME,run=exec,
-  catalog=fetchCatalog, runModel=streamOpenCode, sinkFactory=createTelemetrySink,pause=delay,scope=defaultScope}={}) {
+  catalog=fetchCatalog, runModel=streamOpenCode,runManaged=workerManaged, sinkFactory=createTelemetrySink,pause=delay,scope=defaultScope}={}) {
   const validated=validateTask(task,scope);
   if(!home)throw new TypeError('Missing private worker home');
   const output=join(root,'output');
@@ -154,7 +156,7 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
   const runtimeDigest=runtimeSelection?.digest;
   if(runtimeSelection){
     const report=JSON.parse(readFileSync(join(output,'profile-check.json'),'utf8'));
-    requireDeveloperRules(report);
+    requireDeveloperRules(report,validated.profile,runtimeSelection.mcp,runtimeSelection.plugins);
     for(const field of ['discoveredSkills','installedSkillIds']){
       if(JSON.stringify(report[field])!==JSON.stringify(runtimeSelection.ids))
         throw Error('Registered skill bundle did not match the reviewed plan');
@@ -222,23 +224,35 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
   const ids=String(listed.stdout).split(/\r?\n/).filter(x=>/^opencode\/[a-z0-9._-]+$/.test(x));
   const modelCatalog=await catalog();
   const sink=sinkFactory(output);
-  const restricted=validated.profile==='developer'&&!validated.qualityEnvelope;
+  const readOnly=runtimeSelection?.mode==='read';
+  const restricted=((validated.profile==='developer'||runtimeSelection)&&!validated.qualityEnvelope)||readOnly;
   const prompt=validated.mode==='smoke'?
     'Synthetic arithmetic check. Do not use tools or inspect files. Reply only with the decimal result of 17 * 19 + 7.':
     validated.prompt+'\nDo not create commits, publish, or change git remotes. Keep modifications within this checkout.'+
-      (restricted?' Edit files directly. The runner executes tests after your edit.':' Run relevant tests.');
+      (readOnly?' Read only. Report concise source-backed findings with file paths; do not edit, run shell commands, or publish.':
+      restricted?' Edit files directly. The runner executes tests after your edit.':' Run relevant tests.')+
+      (runtimeSelection?.mcp.length?' Use the repo-scope current tool if you need to confirm the exact task revision.':'');
   const attempts=[];
   const maxAttempts=validated.managedPeer?1:validated.model==='auto'?3:1;
   for(let n=0;n<maxAttempts;n++){
     const model=selectModel(modelCatalog,ids,validated.model,false,attempts.map(x=>x.model));
-    const cmd=['run','--standalone','--model',model,'--agent',validated.mode==='smoke'?'plan':'build',
+    const cmd=['run','--standalone','--model',model,'--agent',validated.mode==='smoke'||readOnly?'plan':'build',
       '--format','json'];
     if(validated.mode==='task'&&!restricted)cmd.push('--auto');
     cmd.push(prompt);
     const generated=validated.managedPeer?
-        await workerManaged({peer:validated.managedPeer,approved:prompt,model,target,output,env:{...process.env,HOME:home},
-          protocol:{derive,decode,readMail}}):
-        await runModel('opencode',cmd,{cwd:target,env:{...process.env,HOME:home,
+        await runManaged({peer:validated.managedPeer,approved:prompt,model,target,output,env:{...process.env,HOME:home},
+          protocol:{derive,decode,readMail},
+          ...((runtimeSelection?.plugins.length||runtimeSelection?.mcp.length)?{verifyRuntime:({url,password})=>{
+            const report=verifyProfile(validated.profile,{home,cwd:target,root,serverUrl:url,managedModel:model,attempts:5,
+              deadline:Date.now()+25000,env:{...process.env,OPENCODE_PASSWORD:password}});
+            requireDeveloperRules(report,validated.profile,runtimeSelection.mcp,runtimeSelection.plugins);
+            for(const field of ['discoveredSkills','installedSkillIds']){
+              if(JSON.stringify(report[field])!==JSON.stringify(runtimeSelection.ids))throw Error('Managed runtime skill mismatch');
+            }
+            writeFileSync(join(output,'profile-check.json'),JSON.stringify({...report,runtimeInstance:'managed'}),{mode:0o600});
+          }}:{})}):
+        await runModel('opencode',cmd,{cwd:target,env:{...process.env,HOME:home,XDG_CONFIG_HOME:join(home,'.config'),OPENCODE_CONFIG_DIR:join(home,'.config','opencode'),
       GITHUB_TOKEN:'',GH_TOKEN:'',MULTICA_TOKEN:'',DOPPLER_TOKEN:''}},line=>sink.onLine(line));
     const outcome=classifyModelOutput(generated,validated.mode==='smoke');
     attempts.push({model,status:outcome.status});
@@ -246,6 +260,18 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
     result.modelExecuted=true;
     result.status=outcome.status;
     result.modelOutcome=outcome.status;
+    if(readOnly&&outcome.status==='succeeded'){
+      let review='';
+      for(const line of String(generated.stdout??'').split(/\r?\n/)){
+        try{
+          const item=JSON.parse(line);
+          if(item.type==='text'&&typeof item.part?.text==='string')review=(review+item.part.text).slice(0,6000);
+        }catch{}
+      }
+      review=review.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,'').trim();
+      if(review&&!/gh[pousr]_|github_pat_|mul_[a-zA-Z0-9]{12}|-----BEGIN|doppler_[A-Za-z0-9]+/i.test(review))result.review=review;
+      else result.status='review_unavailable';
+    }
     if(validated.model!=='auto' || n===maxAttempts-1 || !canRetryModel(generated,model))
       break;
     if(validated.mode==='task'){
@@ -257,6 +283,14 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
     if(!remaining.length)break;
   }
   result.attempts=attempts;
+  if(readOnly){
+    const head=run('git',['-C',target,'rev-parse','HEAD']);
+    const status=run('git',['-C',target,'status','--porcelain','--untracked-files=all']);
+    if(head.status!==0||head.stdout.trim()!==validated.sha||status.status!==0||status.stdout.trim())
+      throw Error('Read-only review altered the target checkout');
+    if(result.status==='succeeded')result.status='review_completed';
+    return result;
+  }
   if(validated.mode==='task'){
     const current=run('git',['-C',target,'rev-parse','HEAD']);
     if(current.status!==0 || current.stdout.trim()!==validated.sha)throw new Error('Target HEAD changed');
@@ -301,7 +335,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
     }else if(args[0]==='run'){
       const output=resolve('output');
       mkdirSync(output,{recursive:true});
-      if(process.env.OC_PROFILE==='developer'&&!process.env.OC_QUALITY_ENVELOPE){
+      if(process.env.OC_PROFILE==='developer'&&!process.env.OC_QUALITY_ENVELOPE&&!process.env.OC_RUNTIME_DIGEST){
         const report=JSON.parse(readFileSync(join(output,'profile-check.json'),'utf8'));
         requireDeveloperRules(report);
       }
