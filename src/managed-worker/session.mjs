@@ -30,14 +30,18 @@ export async function openManagedSession({endpoint,headers,request=fetch,attempt
     const result=await post('session',{title:'OC Platform task'});
     const id=result?.data?.id;
     if(!/^ses_[a-zA-Z0-9]+$/.test(id??''))throw Error('OpenCode session was not verified');
-    const lines=createInterface({input:Readable.fromWeb(stream.body)});
+    const feed=Readable.fromWeb(stream.body),lines=createInterface({input:feed});
+    let closing=false,streamFailure;
+    // A deliberate stop can abort SSE after its iterator has already returned.
+    feed.on('error',error=>{if(!closing)streamFailure=error;lines.close()});
     async function* events(){
       for await(const row of lines){
         if(!row.startsWith('data: ')||row.length>262144)continue;
         const event=JSON.parse(row.slice(6));
         if(event?.data?.sessionID===id)yield {sessionID:id,type:event.type};
       }
+      if(streamFailure)throw streamFailure;
     }
-    return {id,post,events:events(),close(){lifetime.abort();lines.close()}};
+    return {id,post,events:events(),close(){closing=true;lines.close();feed.destroy();lifetime.abort()}};
   }catch(e){lifetime.abort();throw e}
 }
