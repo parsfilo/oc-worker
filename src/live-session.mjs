@@ -40,7 +40,7 @@ export function decode(packet,key,scope,previous){
   }
   return commands;
 }
-function readMail(repo,run){
+export function readMail(repo,run){
   // Read a commit message only. No worktree updates, hooks or execution of repository data.
   const ref='refs/heads/oc-live/'+run;
   const git=args=>execFileSync('/usr/bin/git',args,{timeout:9000,encoding:'utf8',maxBuffer:100000,

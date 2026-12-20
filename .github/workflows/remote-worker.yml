@@ -215,6 +215,150 @@ jobs:
         uses: ./.github/actions/live-progress
         with:
           batch: '12'
+      - name: Live progress 13
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '13'
+      - name: Live progress 14
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '14'
+      - name: Live progress 15
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '15'
+      - name: Live progress 16
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '16'
+      - name: Live progress 17
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '17'
+      - name: Live progress 18
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '18'
+      - name: Live progress 19
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '19'
+      - name: Live progress 20
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '20'
+      - name: Live progress 21
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '21'
+      - name: Live progress 22
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '22'
+      - name: Live progress 23
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '23'
+      - name: Live progress 24
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '24'
+      - name: Live progress 25
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '25'
+      - name: Live progress 26
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '26'
+      - name: Live progress 27
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '27'
+      - name: Live progress 28
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '28'
+      - name: Live progress 29
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '29'
+      - name: Live progress 30
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '30'
+      - name: Live progress 31
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '31'
+      - name: Live progress 32
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '32'
+      - name: Live progress 33
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '33'
+      - name: Live progress 34
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '34'
+      - name: Live progress 35
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '35'
+      - name: Live progress 36
+        if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')
+        continue-on-error: true
+        uses: ./.github/actions/live-progress
+        with:
+          batch: '36'
       - name: Await public pilot
         if: always() && steps.execute.outcome == 'success'
         run: bash scripts/run-public-worker.sh wait
@@ -227,6 +371,7 @@ jobs:
             output/result.json
             output/patch.diff
             output/events.jsonl
+            output/task-control.json
             output/profile-check.json
           if-no-files-found: warn
           retention-days: 7

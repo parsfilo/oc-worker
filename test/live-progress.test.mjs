@@ -24,7 +24,7 @@ test('reader refuses wrong run, attempt, SHA, batch or cursor',()=>{
  for(const bad of [{...id,runId:'9'},{...id,attempt:2},{...id,headSha:'b'.repeat(40)},{...id,batch:2}])assert.throws(()=>summarizeSnapshot(snap,bad));
  assert.throws(()=>summarizeSnapshot({...snap,through:4},id));
  assert.throws(()=>createSnapshot(event('step_start'),id,2));
- assert.throws(()=>createSnapshot(event('step_start'),{...id,batch:13}));
+ assert.throws(()=>createSnapshot(event('step_start'),{...id,batch:37}));
 });
 test('invalid or oversized source and invalid timestamps fail closed',()=>{
  assert.throws(()=>createSnapshot('x'.repeat(600000),id));

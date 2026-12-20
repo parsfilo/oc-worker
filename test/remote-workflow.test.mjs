@@ -25,7 +25,9 @@ test('runtime profile uses the actual ephemeral runner HOME',()=>{
 test('live progress uses bounded pinned uploads with separate worker completion',()=>{
  const action=readFileSync(new URL('../.github/actions/live-progress/action.yml',import.meta.url),'utf8');
  const launcher=readFileSync(new URL('../scripts/run-public-worker.sh',import.meta.url),'utf8');
- assert.equal((workflow.match(/uses: \.\/\.github\/actions\/live-progress/g)??[]).length,12);
+ assert.equal((workflow.match(/uses: \.\/\.github\/actions\/live-progress/g)??[]).length,36);
+ assert.equal(workflow.split("if: inputs.mode == 'task' && startsWith(inputs.prompt, 'oc-task-v1:')").length-1,24);
+ assert.match(workflow,/output\/task-control\.json/);
  assert.match(action,/upload-artifact@[a-f0-9]{40}/);
  assert.match(action,/retention-days: 1/);
  assert.match(action,/github.run_attempt/);

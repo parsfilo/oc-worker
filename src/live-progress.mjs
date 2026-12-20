@@ -6,7 +6,7 @@ const kinds=new Set(['step_start','step_finish','tool_use','tool_result','tool',
 const tools=new Set(['execute','shell','bash','read','write','edit','patch','glob','grep','skill','task','list','question','todo','todowrite','webfetch','websearch']);
 const browser=new Set(['new_page','navigate_page','list_pages','select_page','take_snapshot','click','evaluate_script','press_key','wait_for','take_screenshot','close_page','fill','hover','scroll','resize_page','list_console_messages','list_network_requests']);
 const states=new Set(['completed','error','running','pending']);
-export const MAX_BATCHES=12, MAX_EVENTS=2000, MAX_BYTES=512*1024;
+export const MAX_BATCHES=36, MAX_EVENTS=2000, MAX_BYTES=512*1024;
 function metadata({runId,attempt,headSha,batch}){
  if(typeof runId!=='string'||!/^\d{1,16}$/.test(runId)||!Number.isInteger(attempt)||attempt<1||attempt>1000||
     typeof headSha!=='string'||!/^\w{40}$/.test(headSha)||!/^[a-f0-9]{40}$/.test(headSha)||
@@ -82,7 +82,11 @@ async function main(){
    const file=resolve('output','events.jsonl');
    const snapshot=existsSync(file)?createSnapshot(readBounded(file),identity,cursor):null;
    if(snapshot){
-     const encoded=JSON.stringify(snapshot)+'\n';
+     const controlFile=resolve('output','task-control.json');
+     const control=existsSync(controlFile)?JSON.parse(readBounded(controlFile)):null;
+     if(control&&(control.runId!==identity.runId||control.headSha!==identity.headSha||control.attempt!==identity.attempt||
+        control.repo!==process.env.GITHUB_REPOSITORY||control.events?.length>300))throw Error('Invalid task control identity');
+     const encoded=JSON.stringify(control?{...snapshot,control}:snapshot)+'\n';
      if(Buffer.byteLength(encoded)>MAX_BYTES)throw new Error('Oversize progress snapshot');
      writeFileSync(join(state,'snapshot.json'),encoded,{mode:0o600});
      appendFileSync(process.env.GITHUB_OUTPUT,'ready=true\nthrough='+snapshot.through+'\n');

@@ -1,4 +1,5 @@
-import {manage,liveEnvelope} from './live-session.mjs';
+import {manage,liveEnvelope,derive,decode,readMail} from './live-session.mjs';
+import {workerManaged} from './managed-worker/worker.mjs';
 import {installationScope,defaultScope} from './installation.mjs';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -27,7 +28,13 @@ export function validateTask(raw,scope=defaultScope) {
   const match=/^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)$/.exec(repository);
   if(!match || (!scope.owners.has(match[1])&&!scope.repositories.has(repository))) throw new TypeError('Target owner is not authorized');
   if(raw.sha && !/^[a-f0-9]{40}$/.test(raw.sha)) throw new TypeError('Target ref must be a full SHA');
-  const prompt=raw.prompt??'';
+  const rawPrompt=raw.prompt??'';
+  if(typeof rawPrompt!=='string'||rawPrompt.length>1800)throw new TypeError('Invalid public task description');
+  const managed=/^oc-task-v1:([a-zA-Z0-9_-]{43}):([\s\S]+)$/.exec(rawPrompt);
+  if(rawPrompt.startsWith('oc-task-v1:')&&!managed)throw new TypeError('Invalid managed task');
+  const prompt=managed?managed[2]:rawPrompt;
+  if(managed&&(mode!=='task'||profile.name!=='developer'||raw.qualityEnvelope||prompt.startsWith('oc-live-v1:')))
+    throw new TypeError('Invalid managed task scope');
   if(typeof prompt!=='string' || prompt.length>1800 || /gh[pousr]_|github_pat_|mul_[a-zA-Z0-9]{12}|-----BEGIN|doppler_[A-Za-z0-9]+/i.test(prompt))
     throw new TypeError('Invalid public task description');
   if(mode==='task' && (!raw.sha || !prompt.trim() || profile.mode!=='edit'))
@@ -49,7 +56,7 @@ export function validateTask(raw,scope=defaultScope) {
        (mode==='task'?!v.findings.length:v.findings.length!==0||prompt!==''))
       throw new TypeError('Quality scope does not match task');
   }else if(typeof qualityEnvelope!=='string')throw new TypeError('Invalid quality envelope');
-  return {mode,profile:profile.name,repository,sha:raw.sha??'',prompt,model,...(qualityEnvelope?{qualityEnvelope}:{})};
+  return {mode,profile:profile.name,repository,sha:raw.sha??'',prompt,model,...(managed?{managedPeer:managed[1]}:{}),...(qualityEnvelope?{qualityEnvelope}:{})};
 }
 // A generic 429, another model, partial output or any ambiguous error ends the run.
 export function canRetryModel(result,model){
@@ -204,14 +211,17 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
     validated.prompt+'\nDo not create commits, publish, or change git remotes. Keep modifications within this checkout.'+
       (restricted?' Edit files directly. The runner executes tests after your edit.':' Run relevant tests.');
   const attempts=[];
-  const maxAttempts=validated.model==='auto'?3:1;
+  const maxAttempts=validated.managedPeer?1:validated.model==='auto'?3:1;
   for(let n=0;n<maxAttempts;n++){
     const model=selectModel(modelCatalog,ids,validated.model,false,attempts.map(x=>x.model));
     const cmd=['run','--standalone','--model',model,'--agent',validated.mode==='smoke'?'plan':'build',
       '--format','json'];
     if(validated.mode==='task'&&!restricted)cmd.push('--auto');
     cmd.push(prompt);
-    const generated=await runModel('opencode',cmd,{cwd:target,env:{...process.env,HOME:home,
+    const generated=validated.managedPeer?
+        await workerManaged({peer:validated.managedPeer,approved:prompt,model,target,output,env:{...process.env,HOME:home},
+          protocol:{derive,decode,readMail}}):
+        await runModel('opencode',cmd,{cwd:target,env:{...process.env,HOME:home,
       GITHUB_TOKEN:'',GH_TOKEN:'',MULTICA_TOKEN:'',DOPPLER_TOKEN:''}},line=>sink.onLine(line));
     const outcome=classifyModelOutput(generated,validated.mode==='smoke');
     attempts.push({model,status:outcome.status});
