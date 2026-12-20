@@ -48,6 +48,11 @@ on:
         type: string
         required: false
         default: ''
+      runtime_digest:
+        description: SHA-256 of the exact reviewed hosted task runtime manifest
+        type: string
+        required: false
+        default: ''
       dispatch_key:
         description: Optional opaque repair correlation key (not a credential)
         type: string
@@ -75,6 +80,7 @@ jobs:
           OC_TARGET_REPO: ${{ inputs.target_repository || github.repository }}
           OC_TARGET_SHA: ${{ inputs.target_sha }}
           OC_TARGET_OWNERS: ${{ vars.OC_TARGET_OWNERS }}
+          OC_RUNTIME_DIGEST: ${{ inputs.runtime_digest }}
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}
           OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
@@ -111,6 +117,9 @@ jobs:
       - name: Prepare isolated profile
         env:
           OC_PROFILE: ${{ inputs.profile }}
+          OC_TARGET_REPO: ${{ inputs.target_repository || github.repository }}
+          OC_TARGET_SHA: ${{ inputs.target_sha }}
+          OC_RUNTIME_DIGEST: ${{ inputs.runtime_digest }}
           OC_WORKER_HOME: ${{ steps.runtime.outputs.home }}
           OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
         shell: bash
@@ -122,6 +131,9 @@ jobs:
       - name: Verify runtime skill and MCP registrations
         env:
           OC_PROFILE: ${{ inputs.profile }}
+          OC_TARGET_REPO: ${{ inputs.target_repository || github.repository }}
+          OC_TARGET_SHA: ${{ inputs.target_sha }}
+          OC_RUNTIME_DIGEST: ${{ inputs.runtime_digest }}
           OC_WORKER_HOME: ${{ steps.runtime.outputs.home }}
           OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
         shell: bash
@@ -138,6 +150,7 @@ jobs:
           OC_TARGET_REPO: ${{ inputs.target_repository || github.repository }}
           OC_TARGET_SHA: ${{ inputs.target_sha }}
           OC_TARGET_OWNERS: ${{ vars.OC_TARGET_OWNERS }}
+          OC_RUNTIME_DIGEST: ${{ inputs.runtime_digest }}
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}
           OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}

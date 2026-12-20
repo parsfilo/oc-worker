@@ -1,3 +1,4 @@
+import {configuredSkillIds} from './runtime-selection.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {developerRules} from './bootstrap.mjs';
 import {spawn,spawnSync} from 'node:child_process';
@@ -54,9 +55,10 @@ function poll(run,args,{env,cwd,attempts,pause,deadline},check){
 }
 const pauseSync=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Math.max(0,ms));
 export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd=resolve('target'),
-  serverUrl,env:baseEnv=process.env,attempts=1,pause=pauseSync,deadline=Date.now()+60000}={}){
+  serverUrl,root=resolve('.'),env:baseEnv=process.env,attempts=1,pause=pauseSync,deadline=Date.now()+60000}={}){
   if(typeof home!=='string' || !home)throw new Error('Worker home missing');
   const profile=validateProfile(getProfile(name));
+  const skillIds=configuredSkillIds(profile,root,baseEnv);
   if(baseEnv.OC_QUALITY_ENVELOPE){if(name!=='developer')throw new Error('Unexpected quality scope');profile.mcp.push('quality-live');}
   const env=profileEnv(home,baseEnv);
   const flags=serverUrl?['--server',serverUrl]:['--standalone'];
@@ -73,9 +75,9 @@ export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd
       warnings.push(servers.unavailable?'mcp_probe_unavailable':'mcp_disconnected');
   }
   const skills=poll(run,['api',...flags,'skill.list','--param',
-    'location[directory]='+cwd],options,output=>verifySkillOutput(output,profile.skills));
+    'location[directory]='+cwd],options,output=>verifySkillOutput(output,skillIds));
   const discoveredSkills=skills.value;
-  if(discoveredSkills.length!==profile.skills.length)
+  if(discoveredSkills.length!==skillIds.length)
     warnings.push(skills.unavailable?'skill_api_unavailable':'skill_registry_unverified');
   const inspect=run('opencode',['api',...flags,'config.get','--param',
     'location[directory]='+cwd],{env,cwd,timeout:5000});
@@ -110,17 +112,19 @@ export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd
         configEvidence.hasMcpConfig=profile.mcp.every(id=>Object.hasOwn(info.mcp?.servers??{},id));
         configEvidence.skillsConfigured=Array.isArray(info.skills) && info.skills.length>0;
         configEvidence.instructionsConfigured=Array.isArray(info.instructions) &&
-          info.instructions.length>=profile.skills.length;
+          (baseEnv.OC_RUNTIME_DIGEST?
+            isDeepStrictEqual(info.instructions,skillIds.map(id=>join(cwd,'.opencode','skills','worker',id,'SKILL.md'))):
+            info.instructions.length>=skillIds.length);
       }
     }catch{warnings.push('config_probe_invalid');}
   }else warnings.push('config_api_unavailable');
   if(restricted&&!rulesVerified)warnings.push('developer_rules_unverified');
-  const runtimeRegistrationVerified=(!restricted||rulesVerified)&&discoveredSkills.length===profile.skills.length &&
+  const runtimeRegistrationVerified=(!restricted||rulesVerified)&&discoveredSkills.length===skillIds.length &&
     connectedMcp.length===profile.mcp.length && configEvidence.projectLoaded &&
     configEvidence.hasMcpConfig && configEvidence.skillsConfigured &&
     configEvidence.instructionsConfigured;
   return {version:1,profile:name,discoveredSkills,connectedMcp,
-    installedSkillIds:profile.skills,
+    installedSkillIds:skillIds,
     expectedMcp:profile.mcp,runtimeRegistrationVerified,
     registrationStatus:runtimeRegistrationVerified?'verified':'partial',
     ...(restricted?{policyVersion:1,rulesVerified}:{}),

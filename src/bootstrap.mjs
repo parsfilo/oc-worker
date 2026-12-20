@@ -1,3 +1,4 @@
+import {configuredSkillIds} from './runtime-selection.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -54,6 +55,7 @@ export function prepareProfile(name, {home, root, execute=run, env=process.env}=
   if(typeof home!=='string' || !home || typeof root!=='string' || !root)
     throw new TypeError('Missing isolated home or source root');
   const {profile,commands}=buildPlan(name);
+  const skillIds=configuredSkillIds(profile,root,env);
   const isolated=resolve(home);
   mkdirSync(join(isolated,'.config','opencode','skills'),{recursive:true,mode:0o700});
   const runtimeEnv={...env,HOME:isolated,PATH:[
@@ -76,7 +78,7 @@ export function prepareProfile(name, {home, root, execute=run, env=process.env}=
     }
   }
   const skills=[];
-  for(const id of profile.skills) {
+  for(const id of skillIds) {
     const source=join(resolve(root),'runtime','skills',id,'SKILL.md');
     if(!existsSync(source) || !readFileSync(source,'utf8').includes('description:'))
       throw new Error('Missing source skill: '+id);

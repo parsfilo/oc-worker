@@ -1,3 +1,4 @@
+import {verifyTaskRuntime,selectTaskRuntime} from './runtime-selection.mjs';
 import {manage,liveEnvelope,derive,decode,readMail} from './live-session.mjs';
 import {workerManaged} from './managed-worker/worker.mjs';
 import {installationScope,defaultScope} from './installation.mjs';
@@ -56,7 +57,11 @@ export function validateTask(raw,scope=defaultScope) {
        (mode==='task'?!v.findings.length:v.findings.length!==0||prompt!==''))
       throw new TypeError('Quality scope does not match task');
   }else if(typeof qualityEnvelope!=='string')throw new TypeError('Invalid quality envelope');
-  return {mode,profile:profile.name,repository,sha:raw.sha??'',prompt,model,...(managed?{managedPeer:managed[1]}:{}),...(qualityEnvelope?{qualityEnvelope}:{})};
+  const runtimeDigest=raw.runtimeDigest??'';
+  if(typeof runtimeDigest!=='string'||(runtimeDigest&&(!/^[a-f0-9]{64}$/.test(runtimeDigest)||mode!=='task'||
+    profile.name!=='developer'||qualityEnvelope||prompt.startsWith('oc-live-v1:'))))
+    throw new TypeError('Invalid selected task runtime');
+  return {mode,profile:profile.name,repository,sha:raw.sha??'',prompt,model,...(runtimeDigest?{runtimeDigest}:{}),...(managed?{managedPeer:managed[1]}:{}),...(qualityEnvelope?{qualityEnvelope}:{})};
 }
 // A generic 429, another model, partial output or any ambiguous error ends the run.
 export function canRetryModel(result,model){
@@ -143,6 +148,18 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
   if(!home)throw new TypeError('Missing private worker home');
   const output=join(root,'output');
   mkdirSync(output,{recursive:true});
+  const runtimeSelection=selectTaskRuntime(validated.runtimeDigest,{worker:process.env.GITHUB_REPOSITORY,
+    workerSha:process.env.GITHUB_SHA,target:validated.repository,targetSha:validated.sha,
+    profile:validated.profile,root,checkout:target,home});
+  const runtimeDigest=runtimeSelection?.digest;
+  if(runtimeSelection){
+    const report=JSON.parse(readFileSync(join(output,'profile-check.json'),'utf8'));
+    requireDeveloperRules(report);
+    for(const field of ['discoveredSkills','installedSkillIds']){
+      if(JSON.stringify(report[field])!==JSON.stringify(runtimeSelection.ids))
+        throw Error('Registered skill bundle did not match the reviewed plan');
+    }
+  }
   const expectedProfile=validateProfile(getProfile(validated.profile));
   if(validated.qualityEnvelope)expectedProfile.mcp.push('quality-live');
   if((validated.mode==='task'||validated.qualityEnvelope) && expectedProfile.mcp.length){
@@ -159,7 +176,7 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
   const result={version:1,mode:validated.mode,profile:validated.profile,
     repository:validated.repository,sha:validated.sha||null,model:null,
     status:'bootstrap_verified',modelExecuted:false,patchAvailable:false,
-    modelOutcome:null,patchSha256:null,validation:'not_run'};
+    modelOutcome:null,patchSha256:null,validation:'not_run',...(runtimeDigest?{runtimeDigest}:{})};
   if(validated.prompt.startsWith('oc-live-v1:')){
     const {mode}=liveEnvelope(validated.prompt);
     let model=null;
@@ -277,7 +294,9 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
     if(args[0]==='validate'){
       const task=validateTask({mode:process.env.OC_MODE,profile:process.env.OC_PROFILE,
         repository:process.env.OC_TARGET_REPO,sha:process.env.OC_TARGET_SHA,
-        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE},scope);
+        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,runtimeDigest:process.env.OC_RUNTIME_DIGEST,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE},scope);
+      verifyTaskRuntime(task.runtimeDigest,{worker:process.env.GITHUB_REPOSITORY,workerSha:process.env.GITHUB_SHA,
+        target:task.repository,targetSha:task.sha,profile:task.profile,root:resolve('.')});
       console.log(JSON.stringify({valid:true,mode:task.mode,profile:task.profile}));
     }else if(args[0]==='run'){
       const output=resolve('output');
@@ -288,7 +307,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
       }
       const result=await runTask({mode:process.env.OC_MODE,profile:process.env.OC_PROFILE,
         repository:process.env.OC_TARGET_REPO,sha:process.env.OC_TARGET_SHA,
-        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE},{scope});
+        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,runtimeDigest:process.env.OC_RUNTIME_DIGEST,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE},{scope});
       writeFileSync(join(output,'result.json'),JSON.stringify(result,null,2)+'\n');
       console.log(JSON.stringify({status:result.status,model:result.model,patchAvailable:result.patchAvailable}));
       if(result.mode!=='live'&&!['bootstrap_verified','telemetry_probe_verified','succeeded','no_changes'].includes(result.status))process.exitCode=2;
