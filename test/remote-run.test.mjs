@@ -65,3 +65,12 @@ test('model text and tool output mentioning provider errors are not actual limit
  assert.equal(classifyModelOutput({status:0,stdout:JSON.stringify({type:'error',error:{name:'FreeUsageLimitError'}})}).status,'provider_limit');
  assert.equal(classifyModelOutput({status:1,stderr:'HTTP 429 Too Many Requests'}).status,'rate_limit');
 });
+
+test('a completed read-only review exits successfully without a patch',async()=>{
+ const worker=await import('../src/remote-run.mjs');
+ assert.equal(typeof worker.workerExitCode,'function','the CLI exit classifier must cover successful read-only tasks');
+ assert.equal(worker.workerExitCode({mode:'task',profile:'review',status:'review_completed'}),0);
+ assert.equal(worker.workerExitCode({mode:'task',profile:'review',status:'model_error'}),2);
+ assert.equal(worker.workerExitCode({mode:'task',profile:'developer',status:'patch_needs_review'}),2);
+ assert.equal(worker.workerExitCode({mode:'task',profile:'developer',status:'review_completed'}),2);
+});
