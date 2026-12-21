@@ -311,7 +311,10 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
       // A completed run that only touched documentation skips the target's suite; the platform decides again from the patch.
       const names=result.status==='succeeded'?run('git',['-C',target,'diff','--name-status','--no-renames','HEAD','--']):null;
       result.validation=names?.status===0&&documentationOnly(names.stdout)?'docs_only':runTargetCheck(target,run);
-      if(!['passed','docs_only'].includes(result.validation))result.status='patch_needs_review';
+      // A repository without a root package.json has nothing this runner can execute (Gradle, Python, Go and so on).
+      // A completed change there stays succeeded and says so; the platform keeps it a draft and the repository's own checks decide.
+      const unchecked=result.validation==='no_package_json'&&result.status==='succeeded';
+      if(!['passed','docs_only'].includes(result.validation)&&!unchecked)result.status='patch_needs_review';
     }else if(result.status==='succeeded')result.status='no_changes';
   }
   return result;
