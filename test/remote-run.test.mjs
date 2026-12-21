@@ -74,3 +74,11 @@ test('a completed read-only review exits successfully without a patch',async()=>
  assert.equal(worker.workerExitCode({mode:'task',profile:'developer',status:'patch_needs_review'}),2);
  assert.equal(worker.workerExitCode({mode:'task',profile:'developer',status:'review_completed'}),2);
 });
+test('workflow edits are accepted only for a plain developer task',()=>{
+  const base={mode:'task',profile:'developer',repository:'parsfilo/oc-worker',sha:'a'.repeat(40),prompt:'Bump an action pin',model:'auto'};
+  assert.equal(validateTask({...base,workflows:'true'}).mode,'task');
+  assert.equal(validateTask({...base,workflows:''}).mode,'task');
+  assert.throws(()=>validateTask({...base,workflows:'yes'}),/Invalid workflow edit flag/);
+  assert.throws(()=>validateTask({...base,mode:'smoke',prompt:'',workflows:'true'}),/Workflow edits need a plain developer task/);
+  assert.throws(()=>validateTask({...base,runtimeDigest:'b'.repeat(64),workflows:'true'}),/Workflow edits need a plain developer task|Invalid selected task runtime/);
+});

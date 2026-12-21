@@ -2,6 +2,7 @@ import {join,resolve} from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {verifyMcpOutput,verifySkillOutput,verifyProfile} from '../src/profile-verify.mjs';
+import {developerRules as rulesFor} from '../src/bootstrap.mjs';
 test('skills are verified by exact ID, not name substrings',()=>{
  assert.deepEqual(verifySkillOutput('[{"id":"repo-assurance","name":"Repository Assurance"}]', ['repo-assurance']),['repo-assurance']);
  assert.throws(()=>verifySkillOutput('[{"id":"repo-assurance-extra"}]',['repo-assurance']),/not discovered/);
@@ -139,4 +140,11 @@ test('normal developer tasks require both registered policies and no unapproved 
  for(const change of [{policyVersion:2},{profile:'review'},{warnings:['unknown']},{connectedMcp:['other']}]){
    assert.throws(()=>requireDeveloperRules({...ok,...change}));
  }
+});
+test('workflow files are closed to the model unless the plan asked for them',()=>{
+  const closed=rulesFor(),open=rulesFor(undefined,true);
+  const denies=(rules,path)=>rules.some(r=>r.effect==='deny'&&r.resource===path&&['edit','read'].includes(r.action));
+  assert.ok(denies(closed,'.github/workflows/*'));
+  assert.ok(!denies(open,'.github/workflows/*'));
+  for(const path of ['.git/*','.opencode/*','.env','opencode.json'])assert.ok(denies(open,path),path);
 });
