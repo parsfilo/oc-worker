@@ -4,12 +4,15 @@ import {readFileSync,lstatSync,mkdtempSync,mkdirSync,chmodSync,writeFileSync,
  rmSync,readdirSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 
 const fail=()=>{throw Error('Public pnpm cache preparation rejected');};
 const sha256=b=>createHash('sha256').update(b).digest('hex');
 const maxLock=4*1024*1024,maxPackages=4000,maxPnpmTarball=64*1024*1024,maxStoreBytes=400*1024*1024;
 const resolutionLine=/^ {4}resolution: \{integrity: sha512-[A-Za-z0-9+/]{86}==\}$/;
+const patchKey=/^(?:@[a-z0-9._-]{1,100}\/)?[a-z0-9._-]{1,100}@\d{1,6}\.\d{1,6}\.\d{1,6}(?:[-+][A-Za-z0-9.+-]{1,60})?$/;
+const patchPath=/^patches\/[A-Za-z0-9@._+-]{1,120}(?:\/[A-Za-z0-9@._+-]{1,120}){0,3}$/;
+const maxPatches=50,maxPatchBytes=1048576,maxWorkspace=262144;
 const pnpmPin=/^pnpm@(\d{1,3}\.\d{1,3}\.\d{1,3})\+sha512\.([a-f0-9]{128})$/;
 
 // The package manager must be an exact release with its published SHA512, as
@@ -41,7 +44,46 @@ export function inspectPnpmLock(bytes,expectedSha256){
   count++;
  }
  if(!count||count>maxPackages)fail();
- return {packages:count};
+ return {packages:count,patches:lockPatches(text)};
+}
+const unquote=(a,b,c)=>a??b??c;
+// A patched dependency is the one workspace setting pnpm needs to fetch a
+// store, because it applies the patch while importing the package. The lockfile
+// names each patch by hash; pnpm itself rejects a patch file with another hash.
+function lockPatches(text){
+ const lines=text.split('\n').map(l=>l.endsWith('\r')?l.slice(0,-1):l);
+ const start=lines.indexOf('patchedDependencies:');
+ if(start<0)return [];
+ const out=[];
+ for(let i=start+1;i<lines.length&&lines[i].startsWith('  ');i++){
+  const m=/^ {2}(?:'([^']+)'|([^\s:']+)): ([a-f0-9]{20,64})$/.exec(lines[i]);
+  const key=m&&unquote(m[1],m[2]);
+  if(!key||!patchKey.test(key)||out.length>=maxPatches||out.includes(key))fail();
+  out.push(key);
+ }
+ if(!out.length)fail();
+ return out;
+}
+// Only the patchedDependencies block of the workspace file is read, and its
+// keys must be exactly those the lockfile lists. Nothing else in the file,
+// such as registries or hooks, ever reaches the trusted runner.
+export function workspacePatchPaths(bytes,keys){
+ if(!Buffer.isBuffer(bytes)||bytes.length>maxWorkspace)fail();
+ let text;
+ try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{fail();}
+ const lines=text.split('\n').map(l=>l.endsWith('\r')?l.slice(0,-1):l);
+ const start=lines.indexOf('patchedDependencies:');
+ if(start<0)fail();
+ const map=new Map();
+ for(let i=start+1;i<lines.length&&lines[i].startsWith('  ');i++){
+  if(/^\s*#/.test(lines[i]))continue;
+  const m=/^ {2}(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)): ?(?:'([^']+)'|"([^"]+)"|(\S+))$/.exec(lines[i]);
+  const key=m&&unquote(m[1],m[2],m[3]),path=m&&unquote(m[4],m[5],m[6]);
+  if(!key||!patchPath.test(path)||path.includes('..')||map.has(key))fail();
+  map.set(key,path);
+ }
+ if(map.size!==keys.length||keys.some(k=>!map.has(k)))fail();
+ return keys.map(key=>({key,path:map.get(key)}));
 }
 async function download(url,deadline){
  if(Date.now()>deadline)fail();
@@ -89,7 +131,8 @@ export async function preparePublicPnpmCache({snapshotPath,contract}){
  };
  const manifest=wanted('package.json'),lock=wanted('pnpm-lock.yaml');
  const pin=parsePnpmPin(manifest.bytes,manifest.sha256);
- const {packages}=inspectPnpmLock(lock.bytes,lock.sha256);
+ const {packages,patches:keys}=inspectPnpmLock(lock.bytes,lock.sha256);
+ const patches=keys.length?workspacePatchPaths(readFileSync(join(snapshotPath,'pnpm-workspace.yaml')),keys):[];
  const root=mkdtempSync(join(tmpdir(),'oc-public-pnpm-'));
  const cache=join(root,'cache'),tool=join(cache,'pnpm'),store=join(cache,'store'),scratch=join(root,'scratch');
  const deadline=Date.now()+270000;
@@ -104,6 +147,17 @@ export async function preparePublicPnpmCache({snapshotPath,contract}){
    '--no-same-permissions'],{env:base,stdio:['ignore','ignore','pipe'],timeout:60000,maxBuffer:65536});
   if(untar.error||untar.status!==0||!lstatSync(join(tool,'bin','pnpm.cjs')).isFile())fail();
   writeFileSync(join(scratch,'pnpm-lock.yaml'),lock.bytes,{flag:'wx',mode:0o600});
+  if(patches.length){
+   for(const p of patches){
+    const from=join(snapshotPath,p.path),to=join(scratch,p.path);
+    const st=lstatSync(from);
+    if(!st.isFile()||st.size>maxPatchBytes)fail();
+    mkdirSync(dirname(to),{recursive:true,mode:0o700});
+    writeFileSync(to,readFileSync(from),{flag:'wx',mode:0o600});
+   }
+   writeFileSync(join(scratch,'pnpm-workspace.yaml'),'patchedDependencies:\n'+
+    patches.map(p=>'  '+JSON.stringify(p.key)+': '+JSON.stringify(p.path)+'\n').join(''),{flag:'wx',mode:0o600});
+  }
   const env={...base,CI:'true',NO_COLOR:'1',npm_config_update_notifier:'false',
    pnpm_config_manage_package_manager_versions:'false',pnpm_config_pm_on_fail:'ignore',
    pnpm_config_verify_deps_before_run:'false'};
