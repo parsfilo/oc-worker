@@ -67,3 +67,19 @@ test('PostgreSQL policy still refuses external network and unapproved image invo
   {...base,policy:'npm-ci-postgres16',cacheMounted:true}));
  assert.equal(pg.publishable,false);
 });
+
+test('pnpm policy needs the approved cache, a writable store tmpfs and no network',()=>{
+ const input={...base,policy:'pnpm-frozen-test',cacheMounted:true};
+ assert.throws(()=>buildIsolatedInvocation({...base,policy:'pnpm-frozen-test'}));
+ const v=buildIsolatedInvocation(input);
+ const n=v.args.indexOf('--network');assert.equal(v.args[n+1],'none');
+ assert.ok(v.args.includes('/pnpm-store:rw,nosuid,nodev,noexec,size=512m,mode=1777'));
+ assert.ok(v.args.includes('/workspace/node_modules:rw,nosuid,nodev,exec,size=1536m,mode=1777'));
+ assert.ok(v.args.includes('type=bind,source='+base.snapshotPath+',target=/workspace,readonly'));
+ assert.ok(v.args.includes('pnpm_config_minimum_release_age=0'));
+ assert.ok(!v.args.some(a=>a.startsWith('npm_config_offline')));
+ assert.ok(v.args.at(-1).includes('install --offline --frozen-lockfile --ignore-scripts'));
+ assert.ok(v.args.at(-1).endsWith('exec node /approved-cache/pnpm/bin/pnpm.cjs run test'));
+ assert.equal(verifyInvocation(v,input),true);
+ assert.throws(()=>buildIsolatedInvocation({...input,image:'docker.io/library/python@sha256:'+'d'.repeat(64)}));
+});

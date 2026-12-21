@@ -18,6 +18,12 @@ const policies={
   args:['-ec','npm ci --offline --ignore-scripts --no-audit --no-fund && npm --offline --ignore-scripts run db:migrate && exec npm --offline --ignore-scripts test'],
   timeoutMs:420000
  },
+ 'pnpm-frozen-test':{
+  image:/^docker\.io\/library\/node@sha256:[a-f0-9]{64}$/,
+  entrypoint:'/bin/sh',
+  args:['-ec','cp -R /approved-cache/store/. /pnpm-store/ && node /approved-cache/pnpm/bin/pnpm.cjs install --offline --frozen-lockfile --ignore-scripts --package-import-method=copy --store-dir /pnpm-store --reporter=append-only && exec node /approved-cache/pnpm/bin/pnpm.cjs run test'],
+  timeoutMs:300000
+ },
  'python-unittest':{
   image:/^docker\.io\/library\/python@sha256:[a-f0-9]{64}$/,
   entrypoint:'/usr/local/bin/python3',
@@ -37,9 +43,11 @@ const policies={
 export function buildIsolatedInvocation({policy,image,snapshotPath,planSha256,tree,runId,cacheMounted=false}){
  if(!Object.hasOwn(policies,policy)||!sha256(planSha256)||typeof tree!=='string'||!/^[a-f0-9]{40}$/.test(tree)||
     !Number.isSafeInteger(runId)||runId<1||!safePath(snapshotPath)||
-    typeof cacheMounted!=='boolean'||(cacheMounted&&!['npm-ci-test','npm-ci-postgres16'].includes(policy)))reject();
+    typeof cacheMounted!=='boolean'||(cacheMounted&&!['npm-ci-test','npm-ci-postgres16','pnpm-frozen-test'].includes(policy))||
+    (policy==='pnpm-frozen-test'&&!cacheMounted))reject();
  const p=policies[policy];
- const npmPolicy=['npm-ci-test','npm-ci-postgres16'].includes(policy);
+ const pnpmPolicy=policy==='pnpm-frozen-test';
+ const npmPolicy=['npm-ci-test','npm-ci-postgres16'].includes(policy)||pnpmPolicy;
  if(typeof image!=='string'||!p.image.test(image))reject();
  const name='oc-validation-'+runId+'-'+planSha256.slice(0,16);
  const args=['run','--rm','--pull','never','--name',name,'--network','none','--read-only',
@@ -51,7 +59,16 @@ export function buildIsolatedInvocation({policy,image,snapshotPath,planSha256,tr
   '--tmpfs',cacheMounted?'/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777':
    '/tmp:rw,nosuid,nodev,noexec,size=384m,mode=1777',
   '--env','HOME=/tmp','--env','CI=true'];
- if(npmPolicy){
+ if(pnpmPolicy){
+  // The approved cache is read-only. pnpm needs a writable store, so a
+  // copy lives on a size-limited tmpfs. No network exists to fetch more.
+  args.push('--tmpfs','/workspace/node_modules:rw,nosuid,nodev,exec,size=1536m,mode=1777',
+   '--tmpfs','/pnpm-store:rw,nosuid,nodev,noexec,size=512m,mode=1777',
+   '--env','npm_config_update_notifier=false','--env','NO_COLOR=1',
+   '--env','pnpm_config_manage_package_manager_versions=false',
+   '--env','pnpm_config_minimum_release_age=0','--env','pnpm_config_verify_deps_before_run=false',
+   '--env','pnpm_config_pm_on_fail=ignore');
+ }else if(npmPolicy){
   args.push('--tmpfs','/workspace/node_modules:rw,nosuid,nodev,exec,size=1536m,mode=1777',
    '--env','npm_config_cache='+(cacheMounted?'/approved-cache':'/tmp/npm-cache'),
    '--env','npm_config_logs_dir=/tmp/npm-logs','--env','npm_config_userconfig=/tmp/oc-user.npmrc',
