@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {planTargetCheck,runTargetCheck,documentationOnly} from '../src/target-check.mjs';
+import {planTargetCheck,checkTarget,documentationOnly} from '../src/target-check.mjs';
 
 const files=names=>name=>names.includes(name);
 const pin='pnpm@11.11.0+sha512.'+'a'.repeat(64);
@@ -59,19 +59,19 @@ function recorder(statuses){
   return {calls,run};
 }
 
-test('no manifest is reported without running anything',()=>{
+test('no manifest is reported without running anything',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'oc-target-check-'));
   const {calls,run}=recorder([]);
-  try{assert.equal(runTargetCheck(dir,run),'no_package_json');assert.equal(calls.length,0);}
+  try{assert.equal((await checkTarget(dir,run)).validation,'no_package_json');assert.equal(calls.length,0);}
   finally{rmSync(dir,{recursive:true,force:true});}
 });
 
-test('install runs before the test and credentials are blanked for both',()=>{
+test('install runs before the test and credentials are blanked for both',async()=>{
   const dir=target({scripts:{test:'vitest run'},devDependencies:{vitest:'^4'},packageManager:pin},['pnpm-lock.yaml']);
   const {calls,run}=recorder([0,0]);
   process.env.GITHUB_TOKEN='must-not-leak';
   try{
-    assert.equal(runTargetCheck(dir,run),'passed');
+    assert.equal((await checkTarget(dir,run)).validation,'passed');
     assert.equal(calls.length,2);
     assert.ok(calls[0].args.includes('install'));
     assert.equal(calls[1].args.at(-1),'test');
@@ -84,19 +84,19 @@ test('install runs before the test and credentials are blanked for both',()=>{
   }finally{delete process.env.GITHUB_TOKEN;rmSync(dir,{recursive:true,force:true});}
 });
 
-test('a failed install fails the check without running the test',()=>{
+test('a failed install fails the check without running the test',async()=>{
   const dir=target({scripts:{test:'x'},dependencies:{a:'1'}},['package-lock.json']);
   const {calls,run}=recorder([1]);
-  try{assert.equal(runTargetCheck(dir,run),'failed');assert.equal(calls.length,1);}
+  try{assert.equal((await checkTarget(dir,run)).validation,'failed');assert.equal(calls.length,1);}
   finally{rmSync(dir,{recursive:true,force:true});}
 });
 
-test('a failing test is reported as failed and a passing one as passed',()=>{
+test('a failing test is reported as failed and a passing one as passed',async()=>{
   for(const [status,expected] of [[1,'failed'],[0,'passed']]){
     const dir=target({scripts:{test:'node --test'}});
     mkdirSync(join(dir,'test'));
     const {calls,run}=recorder([status]);
-    try{assert.equal(runTargetCheck(dir,run),expected);assert.equal(calls.length,1);}
+    try{assert.equal((await checkTarget(dir,run)).validation,expected);assert.equal(calls.length,1);}
     finally{rmSync(dir,{recursive:true,force:true});}
   }
 });

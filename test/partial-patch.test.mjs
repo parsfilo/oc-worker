@@ -25,6 +25,8 @@ function fixture({modelError='provider.free-limit',testCode=0,changes='diff --gi
     if(cmd==='git' && args.includes('add'))return {status:0,stdout:''};
     if(cmd==='git' && args.includes('--name-status'))return {status:0,stdout:names};
     if(cmd==='git' && args.includes('diff'))return {status:0,stdout:changes};
+    // The unedited code cannot be rebuilt from this stand-in, so no correction round starts.
+    if(cmd==='git' && args.includes('apply'))return {status:1,stdout:''};
     if(cmd==='npm' && args[0]==='test')return {status:testCode,stdout:''};
     throw new Error('Unexpected command '+cmd+' '+args.join(' '));
   };

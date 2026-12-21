@@ -1,11 +1,11 @@
 import {verifyProfile} from './profile-verify.mjs';
-import {runTargetCheck,documentationOnly} from './target-check.mjs';
+import {createCandidate} from './candidate.mjs';
+import {runBounded} from './target-check.mjs';
 import {verifyTaskRuntime,selectTaskRuntime} from './runtime-selection.mjs';
 import {manage,liveEnvelope,derive,decode,readMail} from './live-session.mjs';
 import {workerManaged} from './managed-worker/worker.mjs';
 import {installationScope,defaultScope} from './installation.mjs';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -122,6 +122,7 @@ export function selectModel(catalog,available, requested='auto', image=false, ex
   if(!sorted.length)throw new Error('No compatible free model');
   return sorted[0].id;
 }
+const managedStatus=type=>type==='provider.free-limit'?'provider_limit':type==='provider.rate-limit'?'rate_limit':'model_error';
 function exec(command,args,options={}) {
   return spawnSync(command,args,{encoding:'utf8',timeout:240000,maxBuffer:8*1024*1024,windowsHide:true,...options});
 }
@@ -149,7 +150,7 @@ export function summarizeQualityProbe(reply,envelope){
   return {verified:providers.length>0&&providers.every(p=>p.state==='verified'),providers};
  }catch{return {verified:false,reason:'evidence_unverified',providers:[]};}
 }
-export async function runTask(task,{root=resolve('.'),target=resolve('target'),home=process.env.OC_WORKER_HOME,run=exec,
+export async function runTask(task,{root=resolve('.'),target=resolve('target'),home=process.env.OC_WORKER_HOME,run=exec,runCheck=run===exec?runBounded:run,
   catalog=fetchCatalog, runModel=streamOpenCode,runManaged=workerManaged, sinkFactory=createTelemetrySink,pause=delay,scope=defaultScope}={}) {
   const validated=validateTask(task,scope);
   if(!home)throw new TypeError('Missing private worker home');
@@ -228,7 +229,7 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
   if(listed.status!==0)throw new Error('Unable to list runtime models');
   const ids=String(listed.stdout).split(/\r?\n/).filter(x=>/^opencode\/[a-z0-9._-]+$/.test(x));
   const modelCatalog=await catalog();
-  const sink=sinkFactory(output);
+  const sink=sinkFactory(output,{base:target});
   const readOnly=runtimeSelection?.mode==='read';
   const restricted=((validated.profile==='developer'||runtimeSelection)&&!validated.qualityEnvelope)||readOnly;
   const prompt=validated.mode==='smoke'?
@@ -237,17 +238,29 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
       (readOnly?' Read only. Report concise source-backed findings with file paths; do not edit, run shell commands, or publish.':
       restricted?' Edit files directly. The runner executes tests after your edit.':' Run relevant tests.')+
       (runtimeSelection?.mcp.length?' Use the repo-scope current tool if you need to confirm the exact task revision.':'');
+  const candidate=validated.mode==='task'&&!readOnly?createCandidate({root,target,output,sha:validated.sha,run,runCheck}):null;
   const attempts=[];
   const maxAttempts=validated.managedPeer?1:validated.model==='auto'?3:1;
   for(let n=0;n<maxAttempts;n++){
-    const model=selectModel(modelCatalog,ids,validated.model,false,attempts.map(x=>x.model));
-    const cmd=['run','--standalone','--model',model,'--agent',validated.mode==='smoke'||readOnly?'plan':'build',
-      '--format','json'];
-    if(validated.mode==='task'&&!restricted)cmd.push('--auto');
-    cmd.push(prompt);
+    let model=selectModel(modelCatalog,ids,validated.model,false,attempts.map(x=>x.model)),limit;
+    const cmd=text=>['run','--standalone','--model',model,'--agent',validated.mode==='smoke'||readOnly?'plan':'build',
+      '--format','json',...(validated.mode==='task'&&!restricted?['--auto']:[]),text];
+    const plain=(text,options)=>runModel('opencode',cmd(text),{cwd:target,env:{...process.env,HOME:home,XDG_CONFIG_HOME:join(home,'.config'),OPENCODE_CONFIG_DIR:join(home,'.config','opencode'),
+      GITHUB_TOKEN:'',GH_TOKEN:'',MULTICA_TOKEN:'',DOPPLER_TOKEN:''}},line=>sink.onLine(line),options);
+    // Steerable tasks keep one session, so a model limit moves that session on. Plain runs keep the stricter rule in canRetryModel.
+    const nextModel=type=>{
+      limit=managedStatus(type);
+      const tried=[...attempts.map(x=>x.model),model];
+      if(validated.model!=='auto'||tried.length>=3)return null;
+      let next;
+      try{next=selectModel(modelCatalog,ids,'auto',false,tried)}catch{return null}
+      attempts.push({model,status:limit});
+      model=next;limit=undefined;
+      return model;
+    };
     const generated=validated.managedPeer?
         await runManaged({peer:validated.managedPeer,approved:prompt,model,target,output,env:{...process.env,HOME:home},
-          protocol:{derive,decode,readMail},
+          protocol:{derive,decode,readMail},nextModel,followUp:async()=>{await candidate.verify(true);return candidate.followUp()},
           ...((runtimeSelection?.plugins.length||runtimeSelection?.mcp.length)?{verifyRuntime:({url,password})=>{
             const report=verifyProfile(validated.profile,{home,cwd:target,root,serverUrl:url,managedModel:model,attempts:5,
               deadline:Date.now()+25000,env:{...process.env,OPENCODE_PASSWORD:password}});
@@ -257,9 +270,18 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
             }
             writeFileSync(join(output,'profile-check.json'),JSON.stringify({...report,runtimeInstance:'managed'}),{mode:0o600});
           }}:{})}):
-        await runModel('opencode',cmd,{cwd:target,env:{...process.env,HOME:home,XDG_CONFIG_HOME:join(home,'.config'),OPENCODE_CONFIG_DIR:join(home,'.config','opencode'),
-      GITHUB_TOKEN:'',GH_TOKEN:'',MULTICA_TOKEN:'',DOPPLER_TOKEN:''}},line=>sink.onLine(line));
+        await plain(prompt);
     const outcome=classifyModelOutput(generated,validated.mode==='smoke');
+    if(validated.managedPeer&&generated.managedOutcome==='model_error'&&limit)outcome.status=limit;
+    if(candidate&&!validated.managedPeer&&outcome.status==='succeeded'){
+      await candidate.verify(true);
+      for(let next;(next=await candidate.followUp());){
+        const corrected=await plain(prompt+'\n'+next.prompt,{timeoutMs:next.timeoutMs});
+        // A correction that does not finish leaves the earlier, complete patch as the result.
+        if(classifyModelOutput(corrected).status!=='succeeded')break;
+        await candidate.verify(true);
+      }
+    }
     attempts.push({model,status:outcome.status});
     result.model=model;
     result.modelExecuted=true;
@@ -296,25 +318,17 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
     if(result.status==='succeeded')result.status='review_completed';
     return result;
   }
-  if(validated.mode==='task'){
-    const current=run('git',['-C',target,'rev-parse','HEAD']);
-    if(current.status!==0 || current.stdout.trim()!==validated.sha)throw new Error('Target HEAD changed');
-    const staged=run('git',['-C',target,'add','-N','--','.']);
-    if(staged.status!==0)throw new Error('Unable to prepare diff');
-    const diff=run('git',['-C',target,'diff','--binary','HEAD','--'],{maxBuffer:4*1024*1024});
-    if(diff.status!==0)throw new Error('Unable to capture diff');
-    if(diff.stdout.length>2*1024*1024)throw new Error('Patch too large');
-    if(diff.stdout.trim()){
-      writeFileSync(join(output,'patch.diff'),diff.stdout,{mode:0o600});
+  if(candidate){
+    // Already verified after a finished turn. Otherwise capture what an interrupted model left behind.
+    if(!candidate.verified)await candidate.verify(result.status==='succeeded');
+    if(candidate.patch){
       result.patchAvailable=true;
-      result.patchSha256=createHash('sha256').update(diff.stdout).digest('hex');
+      result.patchSha256=candidate.sha256;
+      result.validation=candidate.validation;
+      if(candidate.repair)result.repair=candidate.repair;
       // A provider limit or interrupted model cannot erase already-edited files.
       // A patch remains reviewable but never counts as a completed agent task.
       if(result.status!=='succeeded')result.status='patch_needs_review';
-      // The patch was captured above, so installing dependencies cannot change it.
-      // A completed run that only touched documentation skips the target's suite; the platform decides again from the patch.
-      const names=result.status==='succeeded'?run('git',['-C',target,'diff','--name-status','--no-renames','HEAD','--']):null;
-      result.validation=names?.status===0&&documentationOnly(names.stdout)?'docs_only':runTargetCheck(target,run);
       // A repository without a root package.json has nothing this runner can execute (Gradle, Python, Go and so on).
       // A completed change there stays succeeded and says so; the platform keeps it a draft and the repository's own checks decide.
       const unchecked=result.validation==='no_package_json'&&result.status==='succeeded';
