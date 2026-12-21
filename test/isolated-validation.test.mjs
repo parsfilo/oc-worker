@@ -73,7 +73,8 @@ test('pnpm policy needs the approved cache, a writable store tmpfs and no networ
  assert.throws(()=>buildIsolatedInvocation({...base,policy:'pnpm-frozen-test'}));
  const v=buildIsolatedInvocation(input);
  const n=v.args.indexOf('--network');assert.equal(v.args[n+1],'none');
- assert.ok(v.args.includes('/pnpm-store:rw,nosuid,nodev,noexec,size=512m,mode=1777'));
+ assert.ok(v.args.includes('/pnpm-store:rw,nosuid,nodev,noexec,size=768m,mode=1777'));
+ for(const flag of ['--memory','--memory-swap'])assert.equal(v.args[v.args.indexOf(flag)+1],'4g');
  assert.ok(v.args.includes('/workspace/node_modules:rw,nosuid,nodev,exec,size=1536m,mode=1777'));
  assert.ok(v.args.includes('type=bind,source='+base.snapshotPath+',target=/workspace,readonly'));
  assert.ok(v.args.includes('pnpm_config_minimum_release_age=0'));

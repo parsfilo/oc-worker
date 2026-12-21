@@ -8,7 +8,7 @@ import {dirname,join,resolve} from 'node:path';
 
 const fail=()=>{throw Error('Public pnpm cache preparation rejected');};
 const sha256=b=>createHash('sha256').update(b).digest('hex');
-const maxLock=4*1024*1024,maxPackages=4000,maxPnpmTarball=64*1024*1024,maxStoreBytes=400*1024*1024;
+const maxLock=4*1024*1024,maxPackages=4000,maxPnpmTarball=64*1024*1024,maxStoreBytes=640*1024*1024;
 const resolutionLine=/^ {4}resolution: \{integrity: sha512-[A-Za-z0-9+/]{86}==\}$/;
 const patchKey=/^(?:@[a-z0-9._-]{1,100}\/)?[a-z0-9._-]{1,100}@\d{1,6}\.\d{1,6}\.\d{1,6}(?:[-+][A-Za-z0-9.+-]{1,60})?$/;
 const patchPath=/^patches\/[A-Za-z0-9@._+-]{1,120}(?:\/[A-Za-z0-9@._+-]{1,120}){0,3}$/;

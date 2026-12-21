@@ -52,8 +52,8 @@ export function buildIsolatedInvocation({policy,image,snapshotPath,planSha256,tr
  const name='oc-validation-'+runId+'-'+planSha256.slice(0,16);
  const args=['run','--rm','--pull','never','--name',name,'--network','none','--read-only',
   '--cap-drop','ALL','--security-opt','no-new-privileges=true','--user','65534:65534',
-  '--cpus','2','--memory',npmPolicy?'3g':'2g',
-  '--memory-swap',npmPolicy?'3g':'2g','--pids-limit','128',
+  '--cpus','2','--memory',pnpmPolicy?'4g':npmPolicy?'3g':'2g',
+  '--memory-swap',pnpmPolicy?'4g':npmPolicy?'3g':'2g','--pids-limit','128',
   '--init','--stop-timeout','5','--workdir','/workspace',
   '--mount','type=bind,source='+snapshotPath+',target=/workspace,readonly',
   '--tmpfs',cacheMounted?'/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777':
@@ -63,7 +63,7 @@ export function buildIsolatedInvocation({policy,image,snapshotPath,planSha256,tr
   // The approved cache is read-only. pnpm needs a writable store, so a
   // copy lives on a size-limited tmpfs. No network exists to fetch more.
   args.push('--tmpfs','/workspace/node_modules:rw,nosuid,nodev,exec,size=1536m,mode=1777',
-   '--tmpfs','/pnpm-store:rw,nosuid,nodev,noexec,size=512m,mode=1777',
+   '--tmpfs','/pnpm-store:rw,nosuid,nodev,noexec,size=768m,mode=1777',
    '--env','npm_config_update_notifier=false','--env','NO_COLOR=1',
    '--env','pnpm_config_manage_package_manager_versions=false',
    '--env','pnpm_config_minimum_release_age=0','--env','pnpm_config_verify_deps_before_run=false',
