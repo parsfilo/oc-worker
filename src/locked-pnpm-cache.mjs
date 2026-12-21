@@ -112,6 +112,10 @@ export async function preparePublicPnpmCache({snapshotPath,contract}){
   const fetched=spawnSync(process.execPath,[join(tool,'bin','pnpm.cjs'),'fetch','--ignore-scripts',
    '--store-dir',store],{cwd:scratch,env,stdio:['ignore','ignore','pipe'],timeout:left,maxBuffer:1048576});
   if(fetched.error||fetched.status!==0)fail();
+  // pnpm records the scratch project as a symlink under projects/. It only
+  // serves store pruning and would dangle once the scratch directory is gone.
+  for(const name of readdirSync(store))
+   if(/^v\d{1,3}$/.test(name))rmSync(join(store,name,'projects'),{recursive:true,force:true});
   chmodSync(root,0o755);chmodSync(cache,0o755);chmodSync(tool,0o755);chmodSync(store,0o755);
   const bytes=treeBytes(tool)+treeBytes(store);
   rmSync(file,{force:true});
