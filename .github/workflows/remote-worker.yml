@@ -49,6 +49,11 @@ on:
         type: string
         required: false
         default: ''
+      workflows:
+        description: Allow edits of workflow files for this task (not a credential)
+        type: string
+        required: false
+        default: ''
       runtime_digest:
         description: SHA-256 of the exact reviewed hosted task runtime manifest
         type: string
@@ -85,6 +90,7 @@ jobs:
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}
           OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
+          OC_WORKFLOWS: ${{ inputs.workflows }}
           OC_DISPATCH_KEY: ${{ inputs.dispatch_key }}
         shell: bash
         run: |
@@ -123,6 +129,7 @@ jobs:
           OC_RUNTIME_DIGEST: ${{ inputs.runtime_digest }}
           OC_WORKER_HOME: ${{ steps.runtime.outputs.home }}
           OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
+          OC_WORKFLOWS: ${{ inputs.workflows }}
         shell: bash
         run: |
           set -euo pipefail
@@ -137,6 +144,7 @@ jobs:
           OC_RUNTIME_DIGEST: ${{ inputs.runtime_digest }}
           OC_WORKER_HOME: ${{ steps.runtime.outputs.home }}
           OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
+          OC_WORKFLOWS: ${{ inputs.workflows }}
         shell: bash
         run: |
           set -euo pipefail
@@ -155,6 +163,7 @@ jobs:
           OC_MODEL: ${{ inputs.model }}
           OC_PROMPT: ${{ inputs.prompt }}
           OC_QUALITY_ENVELOPE: ${{ inputs.quality_envelope }}
+          OC_WORKFLOWS: ${{ inputs.workflows }}
           OC_WORKER_HOME: ${{ steps.runtime.outputs.home }}
         run: bash scripts/run-public-worker.sh start
       - name: Live progress 1

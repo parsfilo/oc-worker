@@ -7,7 +7,8 @@ import { getProfile, validateProfile } from './profiles.mjs';
 import {decodeEnvelope} from './public-quality.mjs';
 
 // Ordinary developer tasks edit files. Validation belongs to the runner.
-export function developerRules(selection){
+// Workflow files are closed to the model unless the manager asked for them in the plan (OC_WORKFLOWS).
+export function developerRules(selection,workflows=false){
   const rule=(action,resource='*',effect='allow')=>({action,resource,effect});
   return [
     rule('*','*','deny'),
@@ -16,7 +17,7 @@ export function developerRules(selection){
     ...(selection?.ids??['quality-feedback','repo-assurance']).map(id=>rule('skill',id)),
     ...(selection?.mode==='read'?[]:[rule('shell','git status --short'),rule('shell','git diff --stat')]),
     ...(selection?.mcp?.length?[rule('repo-scope_current')]:[]),
-    ...['.git/*','.github/workflows/*','.opencode/*','opencode.json','opencode.jsonc',
+    ...['.git/*',...workflows?[]:['.github/workflows/*'],'.opencode/*','opencode.json','opencode.jsonc',
       '.env','.env.*','*/.env','*/.env.*'].flatMap(path=>[rule('edit',path,'deny'),rule('read',path,'deny')]),
     rule('external_directory','*','deny')
   ];
@@ -106,7 +107,7 @@ export function prepareProfile(name, {home, root, execute=run, env=process.env}=
     mcp['quality-live']={type:'local',codemode:false,command:[process.execPath,join(resolve(root),'src','quality-live-mcp.mjs'),env.OC_QUALITY_ENVELOPE],timeout:50000};
   }
   const config={...Object.keys(mcp).length?{mcp:{servers:mcp}}:{},skills:[join(isolated,'.config','opencode','skills')],permissions:[{action:'external_directory',resource:'*',effect:'deny'}]};
-  if((name==='developer'||selection)&&!env.OC_QUALITY_ENVELOPE)config.permissions=developerRules(selection);
+  if((name==='developer'||selection)&&!env.OC_QUALITY_ENVELOPE)config.permissions=developerRules(selection,env.OC_WORKFLOWS==='true');
   const location=join(isolated,'.config','opencode','opencode.json');
   writeFileSync(location,JSON.stringify(config,null,2)+'\n',{mode:0o600});
   return {name,agent:profile.agent,mode:profile.mode,home:isolated,tools,skills,

@@ -113,7 +113,7 @@ export function verifyProfile(name,{home=process.env.OC_WORKER_HOME,run=exec,cwd
       configEvidence.projectLoaded=Boolean(project);
       configEvidence.globalLoaded=Boolean(exact(globalPath));
       if(restricted){
-        const expected=developerRules(selection);
+        const expected=developerRules(selection,env.OC_WORKFLOWS==='true');
         const servers=selection?.mcp.length?{'repo-scope':scopeMcpConfig(resolve(root),selection.target,name)}:{};
         const documents=sources.filter(item=>item?.type==='document');
         rulesVerified=[globalPath,projectPath].every(path=>isDeepStrictEqual(exact(path)?.info?.permissions,expected))&&

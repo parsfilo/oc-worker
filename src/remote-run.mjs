@@ -44,6 +44,10 @@ export function validateTask(raw,scope=defaultScope) {
     throw new TypeError('Editing requires a public task, exact SHA and editing profile');
   if(mode==='smoke' && prompt) throw new TypeError('Smoke prompt is fixed');
   if(mode==='telemetry-probe' && (prompt || repository!=='parsfilo/oc-worker' || !raw.sha || profile.name!=='developer')) throw new TypeError('Invalid telemetry probe scope');
+  const workflows=raw.workflows===true||raw.workflows==='true';
+  if(raw.workflows&&!workflows&&raw.workflows!=='false')throw new TypeError('Invalid workflow edit flag');
+  if(workflows&&(mode!=='task'||profile.name!=='developer'||raw.qualityEnvelope||managed||prompt.startsWith('oc-live-v1:')||raw.runtimeDigest))
+    throw new TypeError('Workflow edits need a plain developer task');
   const model=raw.model??'auto';
   if(model!=='auto' && !/^opencode\/[a-z0-9][a-z0-9._-]*$/.test(model)) throw new TypeError('Invalid model ID');
   const qualityEnvelope=raw.qualityEnvelope??'';
@@ -330,7 +334,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
     if(args[0]==='validate'){
       const task=validateTask({mode:process.env.OC_MODE,profile:process.env.OC_PROFILE,
         repository:process.env.OC_TARGET_REPO,sha:process.env.OC_TARGET_SHA,
-        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,runtimeDigest:process.env.OC_RUNTIME_DIGEST,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE},scope);
+        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,runtimeDigest:process.env.OC_RUNTIME_DIGEST,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE,workflows:process.env.OC_WORKFLOWS},scope);
       verifyTaskRuntime(task.runtimeDigest,{worker:process.env.GITHUB_REPOSITORY,workerSha:process.env.GITHUB_SHA,
         target:task.repository,targetSha:task.sha,profile:task.profile,root:resolve('.')});
       console.log(JSON.stringify({valid:true,mode:task.mode,profile:task.profile}));
@@ -343,7 +347,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).
       }
       const result=await runTask({mode:process.env.OC_MODE,profile:process.env.OC_PROFILE,
         repository:process.env.OC_TARGET_REPO,sha:process.env.OC_TARGET_SHA,
-        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,runtimeDigest:process.env.OC_RUNTIME_DIGEST,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE},{scope});
+        prompt:process.env.OC_PROMPT,model:process.env.OC_MODEL,runtimeDigest:process.env.OC_RUNTIME_DIGEST,qualityEnvelope:process.env.OC_QUALITY_ENVELOPE,workflows:process.env.OC_WORKFLOWS},{scope});
       writeFileSync(join(output,'result.json'),JSON.stringify(result,null,2)+'\n');
       console.log(JSON.stringify({status:result.status,model:result.model,patchAvailable:result.patchAvailable}));
       process.exitCode=workerExitCode(result);
