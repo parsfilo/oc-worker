@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {planTargetCheck,runTargetCheck} from '../src/target-check.mjs';
+import {planTargetCheck,runTargetCheck,documentationOnly} from '../src/target-check.mjs';
 
 const files=names=>name=>names.includes(name);
 const pin='pnpm@11.11.0+sha512.'+'a'.repeat(64);
@@ -99,4 +99,12 @@ test('a failing test is reported as failed and a passing one as passed',()=>{
     try{assert.equal(runTargetCheck(dir,run),expected);assert.equal(calls.length,1);}
     finally{rmSync(dir,{recursive:true,force:true});}
   }
+});
+
+test('only added or modified documentation skips the target suite',()=>{
+  const ok=['M\tREADME.md','M\tdocs/compatibility.yaml\nM\tdocs/support-matrix.md','A\tdocs/new.json','M\tguide/intro.mdx','M\tdocs/x.txt'];
+  for(const text of ok)assert.equal(documentationOnly(text+'\n'),true,text);
+  const no=['','M\tsrc/a.js','M\tREADME.md\nM\tsrc/a.js','M\tconfig.yaml','M\tnotes.txt','M\tpackage.json','M\tdocs/run.sh','D\tREADME.md',
+    'R100\told.md\tnew.md','M\ttest/fixtures/a.md','M\ttests/a.md','M\tdocs/tests/a.json','M\t.github/x.md','M\tDocs','nonsense'];
+  for(const text of no)assert.equal(documentationOnly(text),false,text||'empty');
 });

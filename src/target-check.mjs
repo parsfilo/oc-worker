@@ -9,6 +9,21 @@ const installMs=300000,testMs=120000;
 const quiet={GITHUB_TOKEN:'',GH_TOKEN:'',MULTICA_TOKEN:'',DOPPLER_TOKEN:'',CI:'1',
   npm_config_audit:'false',npm_config_fund:'false',npm_config_update_notifier:'false'};
 
+// A patch that only edits documentation is not tested here: the target's own suite may need tools this runner lacks.
+// The platform reads the patch again with the same rule and decides; this is only a proposal.
+// Keep this rule identical to documentationOnly in the platform's src/patch.ts.
+const prose=/\.(?:md|mdx|rst)$/i,docData=/\.(?:md|mdx|rst|txt|ya?ml|json)$/i,testTree=/^(?:tests?|__tests__|spec|fixtures?)$/i;
+export function documentationOnly(nameStatus){
+  const lines=String(nameStatus).split('\n').filter(Boolean);
+  return lines.length>0&&lines.every(line=>{
+    const m=/^([AM])\t(.+)$/.exec(line);
+    if(!m)return false;
+    const parts=m[2].split('/');
+    if(parts.some(p=>p.startsWith('.'))||parts.slice(0,-1).some(p=>testTree.test(p)))return false;
+    return prose.test(m[2])||(parts.length>1&&parts[0].toLowerCase()==='docs'&&docData.test(m[2]));
+  });
+}
+
 export function planTargetCheck(pkg,hasFile){
   if(!pkg||typeof pkg!=='object'||typeof pkg.scripts?.test!=='string'||!pkg.scripts.test)return {validation:'no_test_script'};
   const declared=['dependencies','devDependencies','optionalDependencies']

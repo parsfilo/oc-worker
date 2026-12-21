@@ -9,7 +9,7 @@ const sha='a'.repeat(40);
 const model={name:'Test free model',cost:{input:0,output:0},tool_call:true,modalities:{input:['text']},limit:{context:200000,output:1000}};
 const task={mode:'task',profile:'developer',repository:'parsfilo/oc-worker',
   sha,prompt:'Add one focused regression test',model:'opencode/model-free'};
-function fixture({modelError='provider.free-limit',testCode=0,changes='diff --git a/test/a.mjs b/test/a.mjs\n+test("x",()=>{});\n',dirty=false,actualSha=sha}={}){
+function fixture({modelError='provider.free-limit',testCode=0,changes='diff --git a/test/a.mjs b/test/a.mjs\n+test("x",()=>{});\n',dirty=false,actualSha=sha,names=''}={}){
   const root=mkdtempSync(join(tmpdir(),'oc-partial-patch-'));
   const target=join(root,'target');
   mkdirSync(join(root,'runtime'));mkdirSync(target);
@@ -23,6 +23,7 @@ function fixture({modelError='provider.free-limit',testCode=0,changes='diff --gi
     if(cmd==='git' && args.includes('rev-parse'))return {status:0,stdout:actualSha+'\n'};
     if(cmd==='git' && args.includes('status'))return {status:0,stdout:dirty?' M test/a.mjs\n':''};
     if(cmd==='git' && args.includes('add'))return {status:0,stdout:''};
+    if(cmd==='git' && args.includes('--name-status'))return {status:0,stdout:names};
     if(cmd==='git' && args.includes('diff'))return {status:0,stdout:changes};
     if(cmd==='npm' && args[0]==='test')return {status:testCode,stdout:''};
     throw new Error('Unexpected command '+cmd+' '+args.join(' '));
@@ -61,6 +62,26 @@ test('even a successful model must pass independent tests',async()=>{
     assert.equal(result.validation,'failed');
     assert.equal(result.patchAvailable,true);
   }finally{f.cleanup();}
+});
+test('a completed documentation-only change skips the target suite and stays succeeded',async()=>{
+  const f=fixture({modelError:'',testCode:1,names:'M\tdocs/compatibility.yaml\nM\tdocs/support-matrix.md\n',
+    changes:'diff --git a/docs/support-matrix.md b/docs/support-matrix.md\n+x\n'});
+  try{
+    const result=await runTask(task,f.options);
+    assert.equal(result.status,'succeeded');assert.equal(result.validation,'docs_only');assert.equal(result.patchAvailable,true);
+    assert.ok(!f.commands.some(cmd=>cmd[0]==='npm'&&cmd[1]==='test'));
+  }finally{f.cleanup();}
+});
+test('documentation edits from an interrupted model or mixed with source are still tested',async()=>{
+  const partial=fixture({names:'M\tREADME.md\n',testCode:0});
+  const mixed=fixture({modelError:'',testCode:1,names:'M\tREADME.md\nM\tsrc/a.js\n'});
+  try{
+    const a=await runTask(task,partial.options);
+    assert.equal(a.status,'patch_needs_review');assert.equal(a.validation,'passed');
+    assert.ok(partial.commands.some(cmd=>cmd[0]==='npm'&&cmd[1]==='test'));
+    const b=await runTask(task,mixed.options);
+    assert.equal(b.status,'patch_needs_review');assert.equal(b.validation,'failed');
+  }finally{partial.cleanup();mixed.cleanup();}
 });
 test('a changed HEAD is rejected before model execution',async()=>{
   const f=fixture({actualSha:'b'.repeat(40)});
