@@ -9,12 +9,12 @@ const sha='a'.repeat(40);
 const model={name:'Test free model',cost:{input:0,output:0},tool_call:true,modalities:{input:['text']},limit:{context:200000,output:1000}};
 const task={mode:'task',profile:'developer',repository:'parsfilo/oc-worker',
   sha,prompt:'Add one focused regression test',model:'opencode/model-free'};
-function fixture({modelError='provider.free-limit',testCode=0,changes='diff --git a/test/a.mjs b/test/a.mjs\n+test("x",()=>{});\n',dirty=false,actualSha=sha,names=''}={}){
+function fixture({modelError='provider.free-limit',testCode=0,changes='diff --git a/test/a.mjs b/test/a.mjs\n+test("x",()=>{});\n',dirty=false,actualSha=sha,names='',manifest=true}={}){
   const root=mkdtempSync(join(tmpdir(),'oc-partial-patch-'));
   const target=join(root,'target');
   mkdirSync(join(root,'runtime'));mkdirSync(target);
   writeFileSync(join(root,'runtime','profiles.json'),JSON.stringify({openCodeVersion:'2.5.1'}));
-  writeFileSync(join(target,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
+  if(manifest)writeFileSync(join(target,'package.json'),JSON.stringify({scripts:{test:'node --test'}}));
   const commands=[];
   const run=(cmd,args)=>{
     commands.push([cmd,...args]);
@@ -101,4 +101,20 @@ test('an UI task cannot run without verified MCP server evidence',async()=>{
  try{
   await assert.rejects(runTask({...task,profile:'ui'},f.options),/MCP profile evidence missing/);
  }finally{f.cleanup();}
+});
+test('a completed change in a repository without a root package.json stays succeeded and is not tested here',async()=>{
+  const f=fixture({modelError:'',manifest:false,names:'M\tbuild.gradle.kts\n',
+    changes:'diff --git a/build.gradle.kts b/build.gradle.kts\n+x\n'});
+  try{
+    const result=await runTask(task,f.options);
+    assert.equal(result.status,'succeeded');assert.equal(result.validation,'no_package_json');assert.equal(result.patchAvailable,true);
+    assert.ok(!f.commands.some(cmd=>cmd[0]==='npm'));
+  }finally{f.cleanup();}
+});
+test('an interrupted model without a root package.json still needs review',async()=>{
+  const f=fixture({manifest:false,names:'M\tbuild.gradle.kts\n',changes:'diff --git a/build.gradle.kts b/build.gradle.kts\n+x\n'});
+  try{
+    const result=await runTask(task,f.options);
+    assert.equal(result.status,'patch_needs_review');assert.equal(result.validation,'no_package_json');
+  }finally{f.cleanup();}
 });
