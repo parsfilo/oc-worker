@@ -1,4 +1,5 @@
 import {verifyProfile} from './profile-verify.mjs';
+import {runTargetCheck} from './target-check.mjs';
 import {verifyTaskRuntime,selectTaskRuntime} from './runtime-selection.mjs';
 import {manage,liveEnvelope,derive,decode,readMail} from './live-session.mjs';
 import {workerManaged} from './managed-worker/worker.mjs';
@@ -306,16 +307,8 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
       // A provider limit or interrupted model cannot erase already-edited files.
       // A patch remains reviewable but never counts as a completed agent task.
       if(result.status!=='succeeded')result.status='patch_needs_review';
-      const manifest=join(target,'package.json');
-      if(existsSync(manifest)){
-        const pkg=JSON.parse(readFileSync(manifest,'utf8'));
-        if(pkg.scripts?.test){
-          const check=run('npm',['test'],{cwd:target,timeout:120000,
-            env:{...process.env,GITHUB_TOKEN:'',GH_TOKEN:'',MULTICA_TOKEN:'',DOPPLER_TOKEN:''}});
-          result.validation=check.status===0?'passed':'failed';
-          if(check.status!==0)result.status='patch_needs_review';
-        }else result.validation='no_test_script';
-      }else result.validation='no_package_json';
+      // The patch was captured above, so installing dependencies cannot change it.
+      result.validation=runTargetCheck(target,run);
       if(result.validation!=='passed')result.status='patch_needs_review';
     }else if(result.status==='succeeded')result.status='no_changes';
   }
