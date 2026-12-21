@@ -11,7 +11,8 @@ function fixture(policy='npm-ci-test'){
   repositoryId:123,number:42,headSha:h,baseSha:b,headBranch:'fix/quality',tree,patchSha256:d,
   changedPaths:['src/a.ts'],validationPolicy:policy,runId:11,publishable:false};
  const independentRun={workflowSha:b,key:'validate-'+'f'.repeat(32)};
- const files=(policy!=='python-unittest'?['package.json','package-lock.json','test/a.test.mjs']:['tests/test_a.py'])
+ const files=(policy==='pnpm-frozen-test'?['package.json','pnpm-lock.yaml','test/a.test.mjs']:
+  policy!=='python-unittest'?['package.json','package-lock.json','test/a.test.mjs']:['tests/test_a.py'])
   .map(path=>({path,sha256:d}));
  const contract={files,minimumTests:2};
  const args={authorization,candidate,independentRun,contract};
@@ -234,4 +235,25 @@ test('PostgreSQL 16 profile binds install, isolated migration and complete unski
  const skipped=await runIndependentValidation(f.plan,{runId:12,observe:f.observe,
   execute:step=>ok(step.id==='test'?tap.replace('# skipped 0','# skipped 1'):'')});
  assert.equal(skipped.state,'test_evidence_unverified');
+});
+
+test('pnpm policy runs fixed offline commands and counts only an all-passed vitest summary',async()=>{
+ const f=fixture('pnpm-frozen-test');const calls=[];
+ const vitest=' Test Files  1 passed (1)\n      Tests  3 passed (3)\n';
+ const receipt=await runIndependentValidation(f.plan,{runId:12,observe:f.observe,execute:s=>{calls.push(s);return ok(s.id==='test'?vitest:'');}});
+ assert.equal(calls[0].command,'/bin/sh');
+ assert.match(calls[0].args[1],/pnpm\.cjs install --offline --frozen-lockfile --ignore-scripts --package-import-method=copy --store-dir \/pnpm-store/);
+ assert.deepEqual([calls[1].command,...calls[1].args],['node','/approved-cache/pnpm/bin/pnpm.cjs','run','test']);
+ assert.equal(receipt.state,'independent_tests_passed');assert.equal(receipt.testCount,3);
+ assert.equal(verifyValidationReceipt(f.plan,{expectedRunId:12,run:f.run,receipt}).testCount,3);
+ for(const out of [' Tests  1 failed | 2 passed (3)\n',' Tests  2 passed | 1 skipped (3)\n',' Tests  1 passed (1)\n Tests  2 passed (2)\n','no summary\n',' Tests  1 passed (1)\n']){
+  const r=await runIndependentValidation(f.plan,{runId:12,observe:f.observe,execute:s=>ok(s.id==='test'?out:'')});
+  assert.notEqual(r.state,'independent_tests_passed',out);
+ }
+});
+test('pnpm contract needs the manifest, the pnpm lockfile and a test file',()=>{
+ const a=fixture('pnpm-frozen-test').args;
+ for(const drop of ['package.json','pnpm-lock.yaml','test/a.test.mjs'])
+  assert.throws(()=>prepareValidationPlan({...a,contract:{...a.contract,files:a.contract.files.filter(x=>x.path!==drop)}}));
+ assert.throws(()=>prepareValidationPlan({...a,contract:{...a.contract,files:a.contract.files.map(x=>x.path==='pnpm-lock.yaml'?{...x,path:'package-lock.json'}:x)}}));
 });

@@ -88,7 +88,7 @@ export function rebuildValidationTree({root,authorization,plan,patch}){
 // Destination must be a new directory owned by the trusted runner.
 // Reject links, submodules, ambiguous paths and oversized trees.
 export function materializeValidationTree({root,tree,destination,policy}){
- if(policy!==undefined&&!['npm-ci-test','npm-ci-postgres16','python-unittest'].includes(policy))fail();
+ if(policy!==undefined&&!['npm-ci-test','npm-ci-postgres16','pnpm-frozen-test','python-unittest'].includes(policy))fail();
  const list=entries(root,tree);
  const ids=[...new Set(list.map(e=>e.id))];
  const input=ids.join('\n')+'\n';
@@ -118,8 +118,8 @@ export function materializeValidationTree({root,tree,destination,policy}){
   }
   // Caller owns a private temporary parent. The mounted snapshot itself
   // must be traversable by the unprivileged container user. Only npm
-  // requires a pre-created empty mountpoint; it is not a Git tree entry.
-  const mountpoint=['npm-ci-test','npm-ci-postgres16'].includes(policy)?'node_modules':null;
+  // and pnpm require a pre-created empty mountpoint; it is not a Git tree entry.
+  const mountpoint=['npm-ci-test','npm-ci-postgres16','pnpm-frozen-test'].includes(policy)?'node_modules':null;
   if(mountpoint)mkdirSync(join(dest,mountpoint),{mode:0o755});
   if(process.platform!=='win32'){
    if(mountpoint)chmodSync(join(dest,mountpoint),0o755);

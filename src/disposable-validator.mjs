@@ -34,7 +34,7 @@ export async function runDisposableValidation({plan,runId,snapshotPath,image,obs
  if(end<0||i.args[0]!=='run'||!i.args.includes('--rm'))reject();
  const opts=i.args.slice(1,end).filter(x=>x!=='--rm');
  if(cachePath!==undefined){
-  if(!['npm-ci-test','npm-ci-postgres16'].includes(plan.policy)||typeof cachePath!=='string'||resolve(cachePath)!==cachePath||
+  if(!['npm-ci-test','npm-ci-postgres16','pnpm-frozen-test'].includes(plan.policy)||typeof cachePath!=='string'||resolve(cachePath)!==cachePath||
      /[\r\n\0,]/.test(cachePath)||!lstatSync(cachePath).isDirectory())reject();
   opts.push('--mount','type=bind,source='+cachePath+',target=/approved-cache,readonly');
  }
@@ -71,7 +71,7 @@ export async function runDisposableValidation({plan,runId,snapshotPath,image,obs
    execute:step=>{
     const outcome=call(['exec','--user','65534:65534',container,step.command,...step.args],
      step.timeoutMs);
-    if(['npm-ci-test','npm-ci-postgres16'].includes(plan.policy)&&step.id==='install'&&
+    if(['npm-ci-test','npm-ci-postgres16','pnpm-frozen-test'].includes(plan.policy)&&step.id==='install'&&
        outcome.exitCode===0&&!outcome.timedOut){
      const size=call(['exec','--user','65534:65534',container,
       '/usr/bin/du','-sb','/workspace/node_modules'],20000);

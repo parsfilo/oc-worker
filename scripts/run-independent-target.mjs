@@ -8,6 +8,7 @@ import {prepareValidationPlan} from '../src/target-validation.mjs';
 import {collectVerifiedModelEvidence} from '../src/model-run-artifact.mjs';
 import {rebuildValidationTree,materializeValidationTree,observeValidationSnapshot} from '../src/validation-snapshot.mjs';
 import {preparePublicNpmCache} from '../src/locked-npm-cache.mjs';
+import {preparePublicPnpmCache} from '../src/locked-pnpm-cache.mjs';
 import {runDisposableValidation} from '../src/disposable-validator.mjs';
 import {disposablePostgresImage} from '../src/disposable-postgres.mjs';
 
@@ -15,6 +16,7 @@ const fail=()=>{throw Error('Independent target runner rejected');};
 const image={
  'npm-ci-test':'docker.io/library/node@sha256:8607a9064d4a571140998ae9e52a3b3fcf9cff361d04642d5971e6cd76d39e27',
  'npm-ci-postgres16':'docker.io/library/node@sha256:8607a9064d4a571140998ae9e52a3b3fcf9cff361d04642d5971e6cd76d39e27',
+ 'pnpm-frozen-test':'docker.io/library/node@sha256:8607a9064d4a571140998ae9e52a3b3fcf9cff361d04642d5971e6cd76d39e27',
  'python-unittest':'docker.io/library/python@sha256:fdf871d39d588d384e803adde1436664fd3edef1edee65e75385d6336ab6f55b'
 };
 const number=s=>typeof s==='string'&&/^[1-9]\d{0,14}$/.test(s)?Number(s):Number.NaN;
@@ -123,6 +125,8 @@ export async function runIndependentHosted(env=process.env){
   const observe=()=>observeValidationSnapshot(snapshotPath,snapshot,plan.contract);
   if(['npm-ci-test','npm-ci-postgres16'].includes(plan.policy)){
    cache=await preparePublicNpmCache({snapshotPath,contract:plan.contract});
+  }else if(plan.policy==='pnpm-frozen-test'){
+   cache=await preparePublicPnpmCache({snapshotPath,contract:plan.contract});
   }
   pullPinned(checked.image);
   if(plan.policy==='npm-ci-postgres16')pullPinned(disposablePostgresImage);

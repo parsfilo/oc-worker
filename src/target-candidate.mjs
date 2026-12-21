@@ -19,7 +19,7 @@ const sourcePath=x=>typeof x==='string'&&x.length<=240&&x.split('/').every(p=>
  /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|cs|c|cc|cpp|h|hpp|rb|php|swift|vue|svelte|css|scss|html)$/i.test(x);
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const workerRepo='parsfilo/oc-worker';
-const policies=new Set(['npm-ci-test','npm-ci-postgres16','python-unittest']);
+const policies=new Set(['npm-ci-test','npm-ci-postgres16','pnpm-frozen-test','python-unittest']);
 const modelOutcomes=new Set(['succeeded','provider_limit','rate_limit','model_error']);
 const workerValidations=new Set(['passed','failed','no_test_script','no_package_json']);
 

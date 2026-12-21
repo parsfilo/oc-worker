@@ -21,6 +21,13 @@ const policies={
   {id:'migrate',command:'npm',args:['--offline','--ignore-scripts','run','db:migrate'],timeoutMs:120000},
   {id:'test',command:'npm',args:['--offline','--ignore-scripts','test'],timeoutMs:120000}
  ],
+ 'pnpm-frozen-test':[
+  // The approved cache holds the hash-pinned pnpm release and a store fetched
+  // from the locked manifest. The store is copied to a size-limited tmpfs
+  // because pnpm 11 keeps its index in a database it must open for writing.
+  {id:'install',command:'/bin/sh',args:['-ec','cp -R /approved-cache/store/. /pnpm-store/ && exec node /approved-cache/pnpm/bin/pnpm.cjs install --offline --frozen-lockfile --ignore-scripts --package-import-method=copy --store-dir /pnpm-store --reporter=append-only'],timeoutMs:180000},
+  {id:'test',command:'node',args:['/approved-cache/pnpm/bin/pnpm.cjs','run','test'],timeoutMs:120000}
+ ],
  'python-unittest':[
   {id:'test',command:'python3',args:['-B','-m','unittest','discover','-s','tests','-p','test_*.py'],timeoutMs:120000}
  ]
@@ -36,6 +43,8 @@ function validContract(contract,policy,changedPaths){
  }).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
  const names=files.map(x=>x.path);
  if(['npm-ci-test','npm-ci-postgres16'].includes(policy)&&(!names.includes('package.json')||!names.includes('package-lock.json')||
+    !names.some(p=>/(?:^|\/)(?:tests?|__tests__)\//.test(p)||/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(p))))reject();
+ if(policy==='pnpm-frozen-test'&&(!names.includes('package.json')||!names.includes('pnpm-lock.yaml')||
     !names.some(p=>/(?:^|\/)(?:tests?|__tests__)\//.test(p)||/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(p))))reject();
  if(policy==='python-unittest'&&!names.some(p=>/^tests\/(?:[A-Za-z0-9_-]+\/)*test_[A-Za-z0-9_-]+\.py$/.test(p)))reject();
  return {files,minimumTests:contract.minimumTests};
@@ -96,6 +105,13 @@ function countTests(policy,output){
   const statuses=[...output.matchAll(/^(?:OK(?: \([^)]*\))?|FAILED(?: \([^)]*\))?)\s*$/gm)];
   if(totals.length!==1||statuses.length!==1||final!=='OK')return null;
   const n=Number(totals[0][1]);return positive(n)?n:null;
+ }
+ if(policy==='pnpm-frozen-test'){
+  // Accept only an unambiguous all-passed vitest summary, such as
+  // "Tests  12 passed (12)". Failed, skipped, todo or ambiguous output is unverified.
+  const rows=[...output.matchAll(/^\s*Tests\s+(\d+) passed \((\d+)\)\s*$/gm)];
+  if(rows.length===1){const n=Number(rows[0][1]);return positive(n)&&n===Number(rows[0][2])?n:null;}
+  if(rows.length>1)return null;
  }
  const read=name=>{
   const rows=[...output.matchAll(new RegExp('^(?:#|\\u2139) '+name+' (\\d+)\\s*$','gm'))];
