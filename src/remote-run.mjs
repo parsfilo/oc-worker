@@ -1,5 +1,5 @@
 import {verifyProfile} from './profile-verify.mjs';
-import {runTargetCheck} from './target-check.mjs';
+import {runTargetCheck,documentationOnly} from './target-check.mjs';
 import {verifyTaskRuntime,selectTaskRuntime} from './runtime-selection.mjs';
 import {manage,liveEnvelope,derive,decode,readMail} from './live-session.mjs';
 import {workerManaged} from './managed-worker/worker.mjs';
@@ -308,8 +308,10 @@ export async function runTask(task,{root=resolve('.'),target=resolve('target'),h
       // A patch remains reviewable but never counts as a completed agent task.
       if(result.status!=='succeeded')result.status='patch_needs_review';
       // The patch was captured above, so installing dependencies cannot change it.
-      result.validation=runTargetCheck(target,run);
-      if(result.validation!=='passed')result.status='patch_needs_review';
+      // A completed run that only touched documentation skips the target's suite; the platform decides again from the patch.
+      const names=result.status==='succeeded'?run('git',['-C',target,'diff','--name-status','--no-renames','HEAD','--']):null;
+      result.validation=names?.status===0&&documentationOnly(names.stdout)?'docs_only':runTargetCheck(target,run);
+      if(!['passed','docs_only'].includes(result.validation))result.status='patch_needs_review';
     }else if(result.status==='succeeded')result.status='no_changes';
   }
   return result;
