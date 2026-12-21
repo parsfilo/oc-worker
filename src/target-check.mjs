@@ -1,3 +1,4 @@
+import {spawn} from 'node:child_process';
 import {existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
@@ -41,16 +42,34 @@ export function planTargetCheck(pkg,hasFile){
   return {test:{command:'npm',args:['test']}};
 }
 
-export function runTargetCheck(target,run){
+// Unlike spawnSync this keeps the event loop free, so a managed session stays connected while tests run.
+// Only the end of the output is kept: test runners print their failures last.
+export function runBounded(command,args,{cwd,env,timeout}){
+  return new Promise(resolve=>{
+    const group=process.platform!=='win32';
+    const child=spawn(command,args,{cwd,env,stdio:['ignore','pipe','pipe'],windowsHide:true,detached:group});
+    let stdout='',timedOut=false;
+    const keep=chunk=>{stdout=(stdout+chunk).slice(-65536)};
+    child.stdout.on('data',keep);child.stderr.on('data',keep);
+    const timer=setTimeout(()=>{timedOut=true;try{group?process.kill(-child.pid,'SIGKILL'):child.kill('SIGKILL')}catch{}},timeout);
+    child.on('error',()=>{clearTimeout(timer);resolve({status:127,stdout:'',stderr:''})});
+    child.on('close',status=>{clearTimeout(timer);resolve({status:timedOut?124:status??1,stdout,stderr:'',timedOut})});
+  });
+}
+const readable=result=>(String(result.stdout??'')+String(result.stderr??''))
+  .replace(/\u001b\[[0-9;?]*[A-Za-z]/g,'').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,'').trim().slice(-6000);
+
+export async function checkTarget(target,run,{install=true}={}){
   const manifest=join(target,'package.json');
-  if(!existsSync(manifest))return 'no_package_json';
+  if(!existsSync(manifest))return {validation:'no_package_json'};
   const plan=planTargetCheck(JSON.parse(readFileSync(manifest,'utf8')),name=>existsSync(join(target,name)));
-  if(plan.validation)return plan.validation;
+  if(plan.validation)return {validation:plan.validation};
   const env={...process.env,...quiet};
-  if(plan.install){
-    const installed=run(plan.install.command,plan.install.args,{cwd:target,timeout:installMs,env});
-    if(installed.status!==0)return 'failed';
+  if(plan.install&&install){
+    const installed=await run(plan.install.command,plan.install.args,{cwd:target,timeout:installMs,env});
+    if(installed.status!==0)return {validation:'failed',stage:'install',output:readable(installed),timedOut:!!installed.timedOut};
   }
-  const check=run(plan.test.command,plan.test.args,{cwd:target,timeout:testMs,env});
-  return check.status===0?'passed':'failed';
+  const check=await run(plan.test.command,plan.test.args,{cwd:target,timeout:testMs,env});
+  return check.status===0?{validation:'passed',stage:'test'}:
+    {validation:'failed',stage:'test',output:readable(check),timedOut:!!check.timedOut};
 }

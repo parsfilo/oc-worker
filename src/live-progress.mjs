@@ -2,11 +2,14 @@ import {readFileSync,writeFileSync,appendFileSync,existsSync,lstatSync} from 'no
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {safeFile} from './tool-file.mjs';
 const kinds=new Set(['step_start','step_finish','tool_use','tool_result','tool','text','reasoning','error','session_start','session_end']);
 const tools=new Set(['execute','shell','bash','read','write','edit','patch','glob','grep','skill','task','list','question','todo','todowrite','webfetch','websearch','repo-scope_current']);
 const browser=new Set(['new_page','navigate_page','list_pages','select_page','take_snapshot','click','evaluate_script','press_key','wait_for','take_screenshot','close_page','fill','hover','scroll','resize_page','list_console_messages','list_network_requests']);
 const states=new Set(['completed','error','running','pending']);
 export const MAX_BATCHES=36, MAX_EVENTS=2000, MAX_BYTES=512*1024;
+// The platform reads at most 64 KiB per snapshot, including the command proof. The rest follows in the next batch.
+export const MAX_BATCH_EVENTS=120;
 function metadata({runId,attempt,headSha,batch}){
  if(typeof runId!=='string'||!/^\d{1,16}$/.test(runId)||!Number.isInteger(attempt)||attempt<1||attempt>1000||
     typeof headSha!=='string'||!/^\w{40}$/.test(headSha)||!/^[a-f0-9]{40}$/.test(headSha)||
@@ -22,6 +25,8 @@ function safeEvent(event){
    const m=/^chrome[-_]devtools_([a-z_]+)$/.exec(typeof event.tool==='string'?event.tool:'');
    out.tool=tools.has(event.tool)?event.tool:m&&browser.has(m[1])?'chrome-devtools_'+m[1]:'unknown';
    out.toolStatus=states.has(event.toolStatus)?event.toolStatus:'unknown';
+   const file=safeFile(event.file);
+   if(file)out.file=file;
  }
  if(event.kind==='text')out.characters=Number.isInteger(event.characters)?Math.max(0,Math.min(100000,event.characters)):0;
  return out;
@@ -34,8 +39,8 @@ export function createSnapshot(source,identity,cursor=0){
  rows.pop(); // Never parse a line that the writer has not finished.
  if(rows.length>MAX_EVENTS||rows.length<cursor)throw new Error('Invalid progress cursor');
  if(rows.length===cursor)return null;
- const events=rows.slice(cursor).map(line=>safeEvent(JSON.parse(line)));
- return {version:1,...ids,from:cursor+1,through:rows.length,events};
+ const events=rows.slice(cursor,cursor+MAX_BATCH_EVENTS).map(line=>safeEvent(JSON.parse(line)));
+ return {version:1,...ids,from:cursor+1,through:cursor+events.length,events};
 }
 export function summarizeSnapshot(snapshot,expected){
  const ids=metadata(expected);
@@ -46,7 +51,7 @@ export function summarizeSnapshot(snapshot,expected){
  const events=snapshot.events.map(safeEvent);
  const timeline=events.slice(0,50).map((e,i)=>
    '#'+(snapshot.from+i)+' '+e.at.slice(11,19)+'Z '+e.kind+
-   (e.tool?' '+e.tool+' '+e.toolStatus:e.kind==='text'?' ('+e.characters+' chars)':''));
+   (e.tool?' '+e.tool+' '+e.toolStatus+(e.file?' '+e.file:''):e.kind==='text'?' ('+e.characters+' chars)':''));
  const omitted=events.length-timeline.length;
  return {version:1,from:snapshot.from,through:snapshot.through,count:events.length,
    message:'events '+snapshot.from+'-'+snapshot.through+' ('+events.length+') | '+timeline.join('; ')+

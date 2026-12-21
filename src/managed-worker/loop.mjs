@@ -34,5 +34,12 @@ export function createManagedLoop({id,approved,post,publish}){
       }
     }finally{busy=false}
   }
-  return {begin,deliver,finish(){phase='finished'},active(){return phase==='active'},phase:()=>phase};
+  // The runner's own next turn in the same session. It carries the approved task again and is not an operator command.
+  async function follow(text){
+    if(phase!=='active'||busy)throw Error('Managed task is not active');
+    const reply=await post('session/'+id+'/prompt',{text:managedPrompt(approved,'')+text,delivery:'steer',resume:true});
+    if(reply?.data?.sessionID!==id)throw Error('Unverified follow-up delivery');
+    paused=false;
+  }
+  return {begin,deliver,follow,finish(){phase='finished'},active(){return phase==='active'},phase:()=>phase};
 }

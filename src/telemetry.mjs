@@ -1,12 +1,13 @@
 import {appendFileSync, mkdirSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {join} from 'node:path';
+import {toolFile} from './tool-file.mjs';
 const types=new Set(['step_start','step_finish','tool_use','tool_result','tool','text','reasoning','error','session_start','session_end']);
 function identifier(value){
   const input=typeof value==='string'?value:'';
   return /^[a-zA-Z0-9_.-]{1,80}$/.test(input)?input:'unknown';
 }
-export function summarizeOpenCodeEvent(line,at=new Date().toISOString()){
+export function summarizeOpenCodeEvent(line,at=new Date().toISOString(),base){
   let data;
   try {data=JSON.parse(line);} catch {return null;}
   if(!data || typeof data!=='object' || !types.has(data.type))return null;
@@ -16,22 +17,24 @@ export function summarizeOpenCodeEvent(line,at=new Date().toISOString()){
   if(data.type==='tool' || data.type==='tool_use' || data.type==='tool_result'){
     event.tool=identifier(part.tool??data.tool);
     event.toolStatus=identifier(state.status??data.status);
+    const file=toolFile(state.input,base);
+    if(file)event.file=file;
   }
   if(data.type==='text'){
     event.characters=typeof part.text==='string'?Math.min(part.text.length,100000):0;
   }
   return event;
 }
-export function createTelemetrySink(directory,{write=appendFileSync,log=console.log,now=()=>new Date().toISOString()}={}){
+export function createTelemetrySink(directory,{write=appendFileSync,log=console.log,now=()=>new Date().toISOString(),base}={}){
   mkdirSync(directory,{recursive:true});
   const filepath=join(directory,'events.jsonl');
   let events=0;
   return {onLine(line){
-    const safe=summarizeOpenCodeEvent(line,now());
+    const safe=summarizeOpenCodeEvent(line,now(),base);
     if(!safe)return;
     if(events++>=2000)return;
     write(filepath,JSON.stringify(safe)+'\n',{encoding:'utf8',mode:0o600});
-    log('[worker:event] '+safe.kind+(safe.tool?' '+safe.tool+' '+safe.toolStatus:'')+' @ '+safe.at);
+    log('[worker:event] '+safe.kind+(safe.tool?' '+safe.tool+' '+safe.toolStatus:'')+(safe.file?' '+safe.file:'')+' @ '+safe.at);
   },get count(){return Math.min(events,2000);}};
 }
 export function streamOpenCode(command,args,options,onLine,{spawnFn=spawn,timeoutMs=240000}={}){
