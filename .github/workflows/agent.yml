@@ -1,0 +1,72 @@
+name: Agent
+run-name: Agent ${{ inputs.dispatch_key }}
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_key:
+        description: Which request this run answers
+        required: true
+        type: string
+      target_repository:
+        description: Public repository to work on, owner/name
+        required: true
+        type: string
+      target_sha:
+        description: Exact commit to start from
+        required: true
+        type: string
+      minutes:
+        description: Time limit of the whole run
+        required: true
+        type: string
+      job:
+        description: Packed job description
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  agent:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ fromJSON(inputs.minutes) }}
+    env:
+      OC_DISPATCH_KEY: ${{ inputs.dispatch_key }}
+      OC_TARGET_REPO: ${{ inputs.target_repository }}
+      OC_TARGET_SHA: ${{ inputs.target_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: worker
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Check the job
+        id: job
+        env:
+          OC_JOB: ${{ inputs.job }}
+          OC_READ_TOKEN: ${{ github.token }}
+        run: node worker/src/agent/cli.mjs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.target_repository }}
+          ref: ${{ inputs.target_sha }}
+          persist-credentials: false
+          path: project
+      - name: Install OpenCode
+        env:
+          VERSION: ${{ steps.job.outputs.opencode }}
+          BASE: ${{ steps.job.outputs.base }}
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix worker/.github/actions/agent &
+          npm install --global --no-audit --no-fund --strict-allow-scripts --allow-scripts=@opencode/cli "@opencode/cli@$VERSION"
+          wait $!
+          opencode --version
+          if [ -n "$BASE" ]; then git -C project fetch --quiet --no-tags --depth=1 origin "$BASE"; fi
+      - name: Work
+        uses: ./worker/.github/actions/agent
+        env:
+          OC_JOB: ${{ inputs.job }}
+          OC_TARGET_DIR: ${{ github.workspace }}/project

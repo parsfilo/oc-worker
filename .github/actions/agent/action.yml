@@ -1,0 +1,5 @@
+name: Run an agent
+description: Prepares this computer, runs one OpenCode job, reports live and returns the result.
+runs:
+  using: node24
+  main: main.mjs
