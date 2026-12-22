@@ -34,7 +34,7 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
   const env=()=>readEnvFile(envFile,{...base,OC_ENV:envFile,OC_OUT:dirs.out,OC_STATE:dirs.state,OC_PROJECT:dirs.target});
   const result={v:1,run:id.run,repo:id.repo,sha:id.sha,key:id.key,target:id.target,targetSha:id.targetSha,status:'done',
     model:null,tried:[],checks:[],summary:'',files:{},patch:null,setup:[],usage:{input:0,output:0,steps:0}};
-  let last=0,hurried=job.minutes<4?2:0,session,server;
+  let last=0,hurried=job.minutes<4?2:0,over=false,session,server;
   const control={stop:false,ready:false};
   const execs=new Set();
   const sh=(script,ms,extra={})=>runShell(script,{cwd:dirs.target,env:env(),timeoutMs:Math.max(1000,Math.min(ms,remaining())),...(shell?{shell}:{}),...extra});
@@ -188,6 +188,7 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
       server=await start({env:env()});
       if(!await choose())throw new Error('No model');
       void follow().then(()=>undefined,e=>e?.message??'unknown').then(why=>{
+        if(over)return;
         state.end??='closed';
         if(why||state.end==='closed')feed.add('trouble',{text:clean('OpenCode closed: '+(server.why?.()||why||'its event stream ended'),600)},true);
         if(why)state.end='closed';
@@ -228,7 +229,7 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
     result.status='error';result.error=clean(e?.message,500);feed.add('trouble',{text:result.error},true);
   }finally{
     try{if(session&&!state.end)await server.interrupt(session)}catch{}
-    server?.stop();
+    over=true;server?.stop();
   }
   // 3. What is left behind.
   await Promise.race([Promise.allSettled([...execs]),delay(5000)]);
