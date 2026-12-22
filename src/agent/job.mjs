@@ -32,6 +32,8 @@ export function validateJob(raw){
       (s.ref===undefined||/^[A-Za-z0-9._\/-]{1,120}$/.test(s.ref)&&!s.ref.startsWith('-')),'skill source');
     return {repo:s.repo,path:s.path??'.',...(s.ref?{ref:s.ref}:{})};
   });
+  const kit=raw.kit;
+  need(kit===undefined||kit&&typeof kit==='object'&&name.test(kit.name??'')&&/^[a-f0-9]{64}$/.test(kit.sha256??''),'kit');
   const plugins=list(raw.plugins,10,'plugins').map(p=>text(p,200,'plugin'));
   const mcp=raw.mcp??{};
   need(typeof mcp==='object'&&!Array.isArray(mcp)&&Object.keys(mcp).length<=10&&Object.keys(mcp).every(k=>name.test(k)),'mcp');
@@ -43,7 +45,7 @@ export function validateJob(raw){
   const wanted=list(raw.outputs,3,'outputs').map(o=>{need(outputs.has(o),'output');return o});
   return {v:1,prompt,models,setup,checks,skills,plugins,mcp,config,peer:raw.peer,outputs:wanted,patch:raw.patch!==false,
     rounds:raw.rounds===undefined?2:(need(Number.isInteger(raw.rounds)&&raw.rounds>=0&&raw.rounds<=5,'rounds'),raw.rounds),
-    minutes:minutes(raw.minutes,330,45,'minutes'),...(raw.effort?{effort:raw.effort}:{}),
+    minutes:minutes(raw.minutes,330,45,'minutes'),...(raw.effort?{effort:raw.effort}:{}),...(kit?{kit:{name:kit.name,sha256:kit.sha256}}:{}),
     ...(raw.base?{base:raw.base}:{}),...(raw.carry?{carry:text(raw.carry,limits.text,'carried change')}:{})};
 }
 export const packJob=job=>gzipSync(Buffer.from(JSON.stringify(job)),{level:9}).toString('base64url');

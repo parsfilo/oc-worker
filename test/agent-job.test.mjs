@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {generateKeyPairSync} from 'node:crypto';
+import {createHash,generateKeyPairSync} from 'node:crypto';
+import {gunzipSync} from 'node:zlib';
 import {mkdtempSync,readFileSync,writeFileSync,existsSync,mkdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {identity,packJob,unpackJob} from '../src/agent/job.mjs';
-import {derive,openBox,openMail,sealMail} from '../src/agent/mail.mjs';
+import {derive,openBox,openBytes,openMail,sealBytes,sealMail} from '../src/agent/mail.mjs';
+import {receiveKit,sealReport} from '../src/agent/kit.mjs';
 import {clean,createFeed} from '../src/agent/feed.mjs';
 import {createPace} from '../src/agent/pace.mjs';
 import {applyCarried,collectChange} from '../src/agent/change.mjs';
@@ -119,4 +121,37 @@ test('nothing the agent starts sees the runner channel, and setup can add variab
   assert.deepEqual(env,{PATH:'/bin',HOME:'/h',CI:'true'});
   const f=join(temp(),'env');writeFileSync(f,'DISPLAY=:9\nPATH=/opt/k/bin\nOC_OUT=/evil\nbad line\n');
   assert.deepEqual(readEnvFile(f,env),{PATH:'/opt/k/bin:/bin',HOME:'/h',CI:'true',DISPLAY:':9'});
+});
+
+function kitFile(){
+  const d=temp();mkdirSync(join(d,'audit'));writeFileSync(join(d,'audit/SKILL.md'),'---\nname: audit\n---\nPrivate words');
+  const file=execFileSync('tar',['-czf','-','audit'],{cwd:d});
+  return {file,kit:{name:'own-skills',sha256:createHash('sha256').update(file).digest('hex')}};
+}
+test('a job may name a kit, and only with its digest',()=>{
+  const kit={name:'own-skills',sha256:'a'.repeat(64)};
+  assert.deepEqual(unpackJob(packJob(job({kit}))).kit,kit);
+  assert.equal(unpackJob(packJob(job())).kit,undefined);
+  for(const bad of [{name:'../x',sha256:kit.sha256},{name:'x',sha256:'abc'},'x'])assert.throws(()=>unpackJob(packJob(job({kit:bad}))),/kit/);
+});
+test('a kit is unpacked only when it opens with the key of this run and matches its digest',async()=>{
+  const {file,kit}=kitFile(),box=openBox(peer,'me/oc-worker#12'),mine=derive(keys.privateKey,box.peer,box.scope);
+  const good=sealBytes(mine,box.scope+'#kit',file),get=async(answers,k=kit)=>{
+    const dir=join(temp(),'kit');let i=0;
+    const at=await receiveKit({kit:k,box,dir,read:async()=>answers[Math.min(i++,answers.length-1)],wait:40,pause:5});
+    return at&&readFileSync(join(at,'audit/SKILL.md'),'utf8');
+  };
+  assert.match(await get([null,null,good]),/Private words/);
+  assert.equal(await get([null]),null);
+  assert.equal(await get([sealBytes(mine,box.scope,file)]),null);
+  assert.equal(await get([sealBytes(derive(keys.privateKey,box.peer,'me/oc-worker#13'),box.scope+'#kit',file)]),null);
+  assert.equal(await get([good],{...kit,sha256:'0'.repeat(64)}),null);
+});
+test('reports of a run with a kit show nothing to a reader without the key',()=>{
+  const box=openBox(peer,'me/oc-worker#12'),mine=derive(keys.privateKey,box.peer,box.scope),files={'frame.json':'{"text":"Private words"}'};
+  const sealed=sealReport(box,files);
+  assert.deepEqual(Object.keys(sealed),['sealed.json']);assert.doesNotMatch(sealed['sealed.json'],/Private|frame/);
+  const outer=JSON.parse(sealed['sealed.json']);assert.equal(outer.peer,box.peer);
+  assert.deepEqual(JSON.parse(gunzipSync(openBytes(mine,box.scope+'#report',Buffer.from(outer.box,'base64'))).toString()),files);
+  assert.equal(openBytes(mine,box.scope+'#kit',Buffer.from(outer.box,'base64')),null);
 });
