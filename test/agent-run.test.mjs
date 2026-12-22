@@ -93,6 +93,16 @@ test('a message that joins the running turn does not hide its end',async()=>{
     mail:async after=>working&&after<1?[{seq:1,op:'say',text:'Use tabs'}]:[]});
   assert.equal(result.status,'done');assert.deepEqual(result.tried,['opencode/one']);
 });
+test('ending the work is not reported as trouble',async()=>{
+  const c=computer(),a=agent(async({emit})=>done(emit)),feed=createFeed();let end;
+  const events=a.server.events;a.server.events=async function*(){const all=events();const over=new Promise((_,no)=>{end=no});for(;;)yield (await Promise.race([all.next(),over])).value};
+  const seen=[];a.server.stop=()=>{end(new Error('This operation was aborted'))};
+  const add=feed.add;feed.add=(k,...x)=>{seen.push(k);add(k,...x)};
+  const job={v:1,prompt:'Task',models:['opencode/one'],setup:[],checks:[],skills:[],plugins:[],mcp:{},config:{},outputs:[],patch:false,rounds:2,minutes:1};
+  const result=await runJob({job,id:{run:'1',repo:'me/w',sha:'a'.repeat(40),key:'k',target:'x/y',targetSha:c.sha},dirs:c.dirs,env:{...process.env},feed,start:async()=>a.server,tick:15,mail:async()=>[]});
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(result.status,'done');assert.ok(!seen.includes('trouble'));
+});
 test('a closed agent ends the run and says why',async()=>{
   const c=computer(),a=agent(async()=>{}),feed=createFeed();
   a.server.events=async function*(){yield {type:'server.connected',data:{}};throw new Error('terminated')};a.server.why=()=>'exit 134 out of memory';
