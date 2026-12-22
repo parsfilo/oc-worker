@@ -12,7 +12,7 @@ export async function receiveKit({kit,box,dir,read,wait=5*60000,pause=4000}){
     const packet=await read(),file=packet&&openBytes(box.key,box.scope+'#kit',packet);
     if(!file||createHash('sha256').update(file).digest('hex')!==kit.sha256)continue;
     mkdirSync(dir,{recursive:true,mode:0o700});
-    execFileSync('tar',['-xzf','-','--no-same-owner'],{cwd:dir,input:file});
+    execFileSync('/usr/bin/tar',['-xzf','-','--no-same-owner'],{cwd:dir,input:file});
     return dir;
   }
   return null;
