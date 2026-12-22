@@ -1,5 +1,5 @@
 /** How often to report. News that matters goes out within seconds; the rest is spread so that the budget lasts to the end. */
-export function createPace({deadline,frames,quick=3000,steady=12000}){
+export function createPace({deadline,frames,quick=3000,steady=20000}){
   let left=frames,last=0;
   return {
     sent(now){left--;last=now},

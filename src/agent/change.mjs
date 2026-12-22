@@ -7,9 +7,13 @@ const litter=['node_modules','.venv','venv','__pycache__','.pytest_cache','.grad
 const git=(cwd,args,input)=>execFileSync('git',args,{cwd,input,maxBuffer:64_000_000,stdio:['pipe','pipe','pipe'],
   env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_ATTR_NOSYSTEM:'1',GIT_OPTIONAL_LOCKS:'0'}}).toString();
 const safe=['-c','core.hooksPath=/dev/null','-c','core.autocrlf=false','-c','core.quotePath=false'];
-export function collectChange(cwd,base){
+/** Files preparation left in the project. They belong to this computer and not to the change. */
+export const untracked=cwd=>git(cwd,[...safe,'ls-files','--others','--exclude-standard','-z']).split('\0').filter(Boolean);
+export function collectChange(cwd,base,left=[]){
   git(cwd,[...safe,'reset','--quiet','--mixed',base]);
-  git(cwd,[...safe,'add','-A','--','.',...litter.map(d=>':(exclude,glob)**/'+d+'/**')]);
+  // OpenCode writes a settings file of its own into a project that has none.
+  const own=git(cwd,[...safe,'ls-tree',base,'--','opencode.json'])?[]:['opencode.json'];
+  git(cwd,[...safe,'add','-A','--','.',...litter.map(d=>':(exclude,glob)**/'+d+'/**'),...[...own,...left].slice(0,2000).map(f=>':(exclude,literal)'+f)]);
   const skipped=[];
   for(const row of git(cwd,[...safe,'diff','--cached','--numstat','--no-renames','-z',base]).split('\0').filter(Boolean)){
     const [added,,path]=row.split('\t');
