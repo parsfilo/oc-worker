@@ -6,7 +6,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {DefaultArtifactClient} from '@actions/artifact';
 import {identity,limits,unpackJob} from '../../../src/agent/job.mjs';
 import {createFeed} from '../../../src/agent/feed.mjs';
-import {openBox,openMail,prepareBranch,readBranch} from '../../../src/agent/mail.mjs';
+import {receiveKit,sealReport} from '../../../src/agent/kit.mjs';
+import {openBox,openMail,prepareBranch,readBranch,readKit} from '../../../src/agent/mail.mjs';
 import {createPace} from '../../../src/agent/pace.mjs';
 import {cleanEnv} from '../../../src/agent/shell.mjs';
 import {placeSkills} from '../../../src/agent/skills.mjs';
@@ -30,7 +31,8 @@ let number=0,finished=false,lastPhase='start';
 
 async function put(name,files,days){
   const dir=join(outbox,name);mkdirSync(dir,{recursive:true});
-  const paths=Object.entries(files).map(([file,text])=>{const p=join(dir,file);writeFileSync(p,text);return p});
+  // Skills that are not public may show up in what the agent does, so such a run reports to the sender only.
+  const paths=Object.entries(job.kit?sealReport(box,files):files).map(([file,text])=>{const p=join(dir,file);writeFileSync(p,text);return p});
   try{
     for(let i=0;;i++)try{await artifacts.uploadArtifact(name,paths,dir,{retentionDays:days});return true}
     catch(e){if(i>=3){console.log('Upload failed: '+String(e?.message).slice(0,200));return false}await delay(2000*(i+1))}
@@ -58,7 +60,15 @@ const reporting=(async()=>{
 })();
 const env=cleanEnv(process.env);
 const skillDirs=await placeSkills(job.skills,dirs.state,(name,ok)=>feed.add('skill',{name,ok}));
-const result=await runJob({job,id,dirs,env,mail,feed,start:({env})=>startOpenCode(job,{cwd:dirs.target,env,skillDirs})});
+// The kit arrives while the computer is being prepared. The agent starts without it when it never comes.
+async function fetchKit(){
+  const own=join(outbox,'kit');await prepareBranch(own);
+  const at=await receiveKit({kit:job.kit,box,dir:join(dirs.state,'kit'),read:()=>readKit(own,id.repo,id.run)}).catch(()=>null);
+  feed.add('skill',{name:job.kit.name,ok:!!at},true);
+  return at?[at]:[];
+}
+const kitDirs=job.kit?fetchKit():Promise.resolve([]);
+const result=await runJob({job,id,dirs,env,mail,feed,start:async({env})=>startOpenCode(job,{cwd:dirs.target,env,skillDirs:[...skillDirs,...await kitDirs]})});
 finished=true;await reporting;
 while(feed.pending&&number<limits.frames+20)await send();
 const saved=await put('agent-result-'+id.run,{'result.json':JSON.stringify({...result,frames:number}),'patch.diff':result.diff},7);
