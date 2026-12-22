@@ -14,9 +14,9 @@ test('no input reaches a shell as code, and every action is pinned',()=>{
   for(const block of workflow.split(/\n\s+run: /).slice(1))assert.doesNotMatch(block.split('\n      - ')[0],/\$\{\{/);
   for(const line of workflow.match(/uses: .*/g))assert.match(line,/@[a-f0-9]{40} # v|uses: \.\/worker\//);
 });
-test('the upload library is locked and installed without scripts',()=>{
+test('every program a run installs is locked and installed without scripts',()=>{
   const lock=JSON.parse(read('.github/actions/agent/package-lock.json'));
-  assert.equal(lock.packages['node_modules/@actions/artifact'].version,JSON.parse(read('.github/actions/agent/package.json')).dependencies['@actions/artifact']);
+  for(const [name,version] of Object.entries(JSON.parse(read('.github/actions/agent/package.json')).dependencies))assert.equal(lock.packages['node_modules/'+name].version,version);
   assert.ok(Object.entries(lock.packages).every(([k,v])=>!k||v.integrity&&v.resolved.startsWith('https://registry.npmjs.org/')));
-  assert.match(workflow,/npm ci --ignore-scripts/);
+  assert.match(workflow,/npm ci --ignore-scripts/);assert.doesNotMatch(workflow,/npm install|npx /);
 });

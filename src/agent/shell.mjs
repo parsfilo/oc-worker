@@ -19,7 +19,7 @@ export function readEnvFile(file,base){
   return env;
 }
 /** Run one script. `strict` holds shell options: preparation stops at the first error, a live command behaves like a terminal. A program it leaves running (a display server, KiCad) keeps running after the script ends. */
-export function runShell(script,{cwd,env,timeoutMs,onText=()=>{},shell='bash',keep=20000,strict=[]}){
+export function runShell(script,{cwd,env,timeoutMs,onText=()=>{},shell='/usr/bin/bash',keep=20000,strict=[]}){
   return new Promise(done=>{
     const started=Date.now();let tail='',ended=false,timedOut=false;
     const child=spawn(shell,[...strict,'-c',script],{cwd,env,stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32'});

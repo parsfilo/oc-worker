@@ -14,7 +14,10 @@ import {startOpenCode} from '../../../src/agent/opencode.mjs';
 import {runJob} from '../../../src/agent/run.mjs';
 
 const id=identity(process.env),job=unpackJob(process.env.OC_JOB??'');
-const base=process.env.OC_ROOT??'/tmp/oc';
+const base=process.env.OC_ROOT;
+if(!base)throw new Error('OC_ROOT is missing');
+// Created here and only for this user. A folder that already exists is not ours, so the run stops.
+mkdirSync(base,{mode:0o700});
 const dirs={root:base,out:join(base,'out'),state:join(base,'state'),target:process.env.OC_TARGET_DIR};
 mkdirSync(dirs.state,{recursive:true});mkdirSync(dirs.out,{recursive:true});
 const outbox=mkdtempSync(join(tmpdir(),'oc-frames-'));

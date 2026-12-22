@@ -39,12 +39,11 @@ export function validateJob(raw){
   need(typeof config==='object'&&!Array.isArray(config),'config');
   need(raw.base===undefined||commit.test(raw.base),'base');
   need(/^[A-Za-z0-9_-]{43}$/.test(raw.peer??''),'peer');
-  need(raw.version===undefined||/^\d{1,4}\.\d{1,4}\.\d{1,5}$/.test(raw.version),'version of OpenCode');
   need(raw.effort===undefined||/^[a-z]{1,12}$/.test(raw.effort),'effort');
   const wanted=list(raw.outputs,3,'outputs').map(o=>{need(outputs.has(o),'output');return o});
   return {v:1,prompt,models,setup,checks,skills,plugins,mcp,config,peer:raw.peer,outputs:wanted,patch:raw.patch!==false,
     rounds:raw.rounds===undefined?2:(need(Number.isInteger(raw.rounds)&&raw.rounds>=0&&raw.rounds<=5,'rounds'),raw.rounds),
-    minutes:minutes(raw.minutes,330,45,'minutes'),...(raw.effort?{effort:raw.effort}:{}),...(raw.version?{version:raw.version}:{}),
+    minutes:minutes(raw.minutes,330,45,'minutes'),...(raw.effort?{effort:raw.effort}:{}),
     ...(raw.base?{base:raw.base}:{}),...(raw.carry?{carry:text(raw.carry,limits.text,'carried change')}:{})};
 }
 export const packJob=job=>gzipSync(Buffer.from(JSON.stringify(job)),{level:9}).toString('base64url');

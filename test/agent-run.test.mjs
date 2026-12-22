@@ -74,6 +74,16 @@ test('the agent hears that time is running out, and a late one is stopped',async
     id:{run:'1',repo:'me/w',sha:'a'.repeat(40),key:'k',target:'x/y',targetSha:c.sha},dirs:c.dirs,env:{...process.env},feed,start:async()=>a.server,tick:15,quiet:1e12,now:()=>clock+=4000,mail:async()=>[]});
   assert.equal(result.status,'done');assert.equal(a.calls.filter(x=>x[0]==='say').length,2);
 });
+test('a command that would outlast the computer is cut short in time for the agent to finish',async()=>{
+  const c=computer(),feed=createFeed();let clock=0;
+  const a=agent(({text,emit,n})=>{
+    if(n===0)emit('session.tool.input.started',{id:'t1',name:'shell'});
+    else if(/minutes are left/.test(text)&&a.calls.some(x=>x[0]==='interrupt'))setTimeout(()=>done(emit),20);
+  });
+  const result=await runJob({job:{v:1,prompt:'Task',models:['opencode/one'],setup:[],checks:[],skills:[],plugins:[],mcp:{},config:{},outputs:[],patch:false,rounds:0,minutes:30},
+    id:{run:'1',repo:'me/w',sha:'a'.repeat(40),key:'k',target:'x/y',targetSha:c.sha},dirs:c.dirs,env:{...process.env},feed,start:async()=>a.server,tick:15,quiet:1e12,now:()=>clock+=4000,mail:async()=>[]});
+  assert.equal(result.status,'done');assert.ok(a.calls.some(x=>x[0]==='interrupt'));
+});
 test('a computer without an agent stays open for commands',async()=>{
   const r=await run({prompt:'',models:[],patch:false},()=>{},[{seq:1,op:'exec',text:'pwd'},{seq:2,op:'stop',text:''}]);
   assert.equal(r.result.status,'stopped');assert.equal(r.events.filter(e=>e.k==='exec').length,1);assert.equal(r.calls.length,0);

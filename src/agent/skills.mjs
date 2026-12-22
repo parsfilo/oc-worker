@@ -2,7 +2,7 @@
 import {execFile} from 'node:child_process';
 import {cpSync,existsSync,mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-const git=args=>new Promise(done=>execFile('git',args,{timeout:90000,maxBuffer:1_000_000,
+const git=args=>new Promise(done=>execFile('/usr/bin/git',args,{timeout:90000,maxBuffer:1_000_000,
   env:{PATH:process.env.PATH,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_NOSYSTEM:'1',HOME:'/nonexistent'}},error=>done(!error)));
 export async function placeSkills(skills,dir,report=()=>{},source=repo=>'https://github.com/'+repo+'.git'){
   if(!skills.length)return [];

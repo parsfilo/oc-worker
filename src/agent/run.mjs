@@ -26,7 +26,7 @@ function describeTool(name,input){
  * Prepare the computer, run the agent, answer messages, prove the result.
  * `mail(after)` returns new messages. `feed` receives everything worth showing.
  */
-export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,tick=1500,quiet=5*minute,shell='bash'}){
+export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,tick=1500,quiet=5*minute,shell}){
   const begun=now(),deadline=begun+job.minutes*minute;
   const remaining=()=>Math.max(0,deadline-now());
   const envFile=join(dirs.state,'env');
@@ -34,14 +34,15 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
   const env=()=>readEnvFile(envFile,{...base,OC_ENV:envFile,OC_OUT:dirs.out,OC_STATE:dirs.state,OC_PROJECT:dirs.target});
   const result={v:1,run:id.run,repo:id.repo,sha:id.sha,key:id.key,target:id.target,targetSha:id.targetSha,status:'done',
     model:null,tried:[],checks:[],summary:'',files:{},patch:null,setup:[],usage:{input:0,output:0,steps:0}};
-  let last=0,stop=false,warned=job.minutes<4,session,server,running=0;
+  let last=0,hurried=job.minutes<4?2:0,session,server;
+  const control={stop:false,ready:false};
   const execs=new Set();
-  const sh=(script,ms,extra={})=>runShell(script,{cwd:dirs.target,env:env(),timeoutMs:Math.max(1000,Math.min(ms,remaining())),shell,...extra});
+  const sh=(script,ms,extra={})=>runShell(script,{cwd:dirs.target,env:env(),timeoutMs:Math.max(1000,Math.min(ms,remaining())),...(shell?{shell}:{}),...extra});
 
   async function obey(rows){
     for(const m of rows){
       last=m.seq;
-      if(m.op==='stop'){stop=true;feed.add('ack',{seq:m.seq,op:m.op,ok:true},true);continue}
+      if(m.op==='stop'){control.stop=true;feed.add('ack',{seq:m.seq,op:m.op,ok:true},true);continue}
       if(m.op==='exec'){
         feed.add('ack',{seq:m.seq,op:m.op,ok:true},true);
         const job=sh(m.text,(m.minutes??10)*minute).then(r=>feed.add('exec',{seq:m.seq,run:clean(m.text,600),code:r.code,ms:r.ms,out:clean(r.tail,6000,true)},true)).finally(()=>execs.delete(job));
@@ -120,12 +121,15 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
   async function turn(){
     for(;;){
       await listen();
-      if(stop)return 'stopped';
+      if(control.stop)return 'stopped';
       if(!remaining())return 'timeout';
-      if(!warned&&remaining()<Math.max(3*minute,job.minutes*minute*0.12)){
-        warned=true;
-        if(!state.end)try{await server.say(session,texts.hurry(Math.max(1,Math.round(remaining()/minute))))}catch{}
-      }
+      // Told once in good time. If a command still holds the agent up near the end, it is cut short so the work is not lost.
+      const late=remaining()<Math.max(3*minute,job.minutes*minute*0.12),final=remaining()<2.5*minute&&state.tools.size>0;
+      if(!state.end&&(hurried<1&&late||hurried<2&&final))try{
+        const cut=final;hurried=cut?2:1;
+        if(cut){await server.interrupt(session);state.tools.clear();state.wake()}
+        await server.say(session,texts.hurry(Math.max(1,Math.round(remaining()/minute))));
+      }catch{}
       if(state.end==='closed')return 'crashed';
       if(state.end==='ok')return 'ok';
       const oldest=Math.min(...[...state.tools.values()].map(t=>t.at),Infinity);
@@ -146,19 +150,19 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
     // 1. The computer.
     for(const s of job.setup){
       feed.add('phase',{phase:'setup',name:s.name},true);
-      let shown=0,pending='',ready=false;
+      let shown=0,pending='';control.ready=false;
       const r=await Promise.race([sh(s.run,s.minutes*minute,{strict:['-eo','pipefail'],onText(t){
         pending+=t;
         if(now()-shown>8*seconds&&now()-begun>5*seconds){shown=now();feed.add('log',{name:s.name,text:clean(pending,500,true)});pending=''}
       }}),(async()=>{
-        while(!stop&&!ready&&remaining()){await listen();await delay(Math.min(2000,tick*2))}
+        while(!control.stop&&!control.ready&&remaining()){await listen();await delay(Math.min(2000,tick*2))}
         return {code:130,tail:'stopped',ms:0};
       })()]);
-      ready=true;
+      control.ready=true;
       result.setup.push({name:s.name,code:r.code,ms:r.ms});
       feed.add('setup',{name:s.name,code:r.code,ms:r.ms,out:clean(r.tail.trimEnd(),r.code?3000:300,true)},true);
       if(r.code){
-        if(stop){result.status='stopped';return result}
+        if(control.stop){result.status='stopped';return result}
         // The agent can often finish what a script could not, and it knows what is missing.
         waiting.push('Preparing this computer failed at "'+s.name+'" (exit '+r.code+'). Fix it if the task needs it. Last output:\n'+clean(r.tail,2500,true));
       }
@@ -173,9 +177,9 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
     // 2. The agent, or an open computer the manager drives.
     if(!job.prompt){
       feed.add('phase',{phase:'open'},true);
-      while(!stop&&remaining()){await listen();await delay(tick)}
+      while(!control.stop&&remaining()){await listen();await delay(tick)}
       await Promise.allSettled([...execs]);
-      result.status=stop?'stopped':'timeout';
+      result.status=control.stop?'stopped':'timeout';
     }else{
       feed.add('phase',{phase:'agent'},true);
       server=await start({env:env()});
@@ -207,7 +211,7 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
         }
         const failed=result.checks.filter(c=>c.code);
         if(!failed.length)break;
-        if(stop||!remaining()){result.status=stop?'stopped':'timeout';break}
+        if(control.stop||!remaining()){result.status=control.stop?'stopped':'timeout';break}
         if(rounds--<=0){result.status='checks_failed';break}
         feed.add('phase',{phase:'agent'},true);
         state.wake();await server.say(session,texts.checks(failed));
