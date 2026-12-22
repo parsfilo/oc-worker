@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 const litter=['node_modules','.venv','venv','__pycache__','.pytest_cache','.gradle','.opencode','.playwright-mcp'];
-const git=(cwd,args,input)=>execFileSync('git',args,{cwd,input,maxBuffer:64_000_000,stdio:['pipe','pipe','pipe'],
+const git=(cwd,args,input)=>execFileSync('/usr/bin/git',args,{cwd,input,maxBuffer:64_000_000,stdio:['pipe','pipe','pipe'],
   env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_ATTR_NOSYSTEM:'1',GIT_OPTIONAL_LOCKS:'0'}}).toString();
 const safe=['-c','core.hooksPath=/dev/null','-c','core.autocrlf=false','-c','core.quotePath=false'];
 /** Files preparation left in the project. They belong to this computer and not to the change. */

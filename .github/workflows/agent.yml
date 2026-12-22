@@ -57,16 +57,19 @@ jobs:
           path: project
       - name: Install OpenCode
         env:
-          VERSION: ${{ steps.job.outputs.opencode }}
           BASE: ${{ steps.job.outputs.base }}
         run: |
-          npm ci --ignore-scripts --no-audit --no-fund --prefix worker/.github/actions/agent &
-          npm install --global --no-audit --no-fund --strict-allow-scripts --allow-scripts=@opencode/cli "@opencode/cli@$VERSION"
-          wait $!
-          opencode --version
+          cd worker/.github/actions/agent
+          npm ci --ignore-scripts --no-audit --no-fund
+          # The only package whose own install step runs: it links the program for this machine.
+          (cd node_modules/@opencode/cli && node postinstall.mjs)
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+          node_modules/.bin/opencode --version
+          cd "$GITHUB_WORKSPACE"
           if [ -n "$BASE" ]; then git -C project fetch --quiet --no-tags --depth=1 origin "$BASE"; fi
       - name: Work
         uses: ./worker/.github/actions/agent
         env:
           OC_JOB: ${{ inputs.job }}
+          OC_ROOT: /tmp/oc
           OC_TARGET_DIR: ${{ github.workspace }}/project

@@ -37,7 +37,7 @@ export function openMail(key,scope,packet,after){
   }
   return out;
 }
-const git=args=>new Promise(done=>execFile('git',args,{timeout:9000,maxBuffer:200000,
+const git=args=>new Promise(done=>execFile('/usr/bin/git',args,{timeout:9000,maxBuffer:200000,
   env:{PATH:process.env.PATH,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_NOSYSTEM:'1',HOME:'/nonexistent'}},(error,stdout)=>done(error?null:stdout)));
 /** Read a commit message only. Nothing is checked out. */
 export async function readBranch(dir,repo,run){
