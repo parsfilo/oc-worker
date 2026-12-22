@@ -84,6 +84,23 @@ test('a command that would outlast the computer is cut short in time for the age
     id:{run:'1',repo:'me/w',sha:'a'.repeat(40),key:'k',target:'x/y',targetSha:c.sha},dirs:c.dirs,env:{...process.env},feed,start:async()=>a.server,tick:15,quiet:1e12,now:()=>clock+=4000,mail:async()=>[]});
   assert.equal(result.status,'done');assert.ok(a.calls.some(x=>x[0]==='interrupt'));
 });
+test('a message that joins the running turn does not hide its end',async()=>{
+  const c=computer(),a=agent(async()=>{}),feed=createFeed();let working=false;
+  // OpenCode adds the message to the turn it is in: no second start is reported.
+  a.server.say=async(id,text)=>{a.calls.push(['say',text]);if(!working){working=true;a.emit('session.execution.started');return}setTimeout(()=>a.emit('session.execution.succeeded'),60)};
+  const job={v:1,prompt:'Task',models:['opencode/one','opencode/two'],setup:[],checks:[],skills:[],plugins:[],mcp:{},config:{},outputs:[],patch:false,rounds:2,minutes:1};
+  const result=await runJob({job,id:{run:'1',repo:'me/w',sha:'a'.repeat(40),key:'k',target:'x/y',targetSha:c.sha},dirs:c.dirs,env:{...process.env},feed,start:async()=>a.server,tick:15,quiet:1500,
+    mail:async after=>working&&after<1?[{seq:1,op:'say',text:'Use tabs'}]:[]});
+  assert.equal(result.status,'done');assert.deepEqual(result.tried,['opencode/one']);
+});
+test('a closed agent ends the run and says why',async()=>{
+  const c=computer(),a=agent(async()=>{}),feed=createFeed();
+  a.server.events=async function*(){yield {type:'server.connected',data:{}};throw new Error('terminated')};a.server.why=()=>'exit 134 out of memory';
+  const job={v:1,prompt:'Task',models:['opencode/one'],setup:[],checks:[],skills:[],plugins:[],mcp:{},config:{},outputs:[],patch:true,rounds:2,minutes:1};
+  const result=await runJob({job,id:{run:'1',repo:'me/w',sha:'a'.repeat(40),key:'k',target:'x/y',targetSha:c.sha},dirs:c.dirs,env:{...process.env},feed,start:async()=>a.server,tick:15,mail:async()=>[]});
+  assert.equal(result.status,'crashed');
+  assert.match(feed.take(1e9).events.find(e=>e.k==='trouble').text,/exit 134 out of memory/);
+});
 test('a computer without an agent stays open for commands',async()=>{
   const r=await run({prompt:'',models:[],patch:false},()=>{},[{seq:1,op:'exec',text:'pwd'},{seq:2,op:'stop',text:''}]);
   assert.equal(r.result.status,'stopped');assert.equal(r.events.filter(e=>e.k==='exec').length,1);assert.equal(r.calls.length,0);

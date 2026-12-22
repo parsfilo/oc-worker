@@ -49,7 +49,7 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
         execs.add(job);continue;
       }
       let ok=false;
-      if(session)try{await server.say(session,'Message from the manager:\n'+m.text);ok=true;state.wake()}catch{}
+      if(session)try{await server.say(session,'Message from the manager:\n'+m.text);ok=true;state.said=now();state.wake()}catch{}
       else{waiting.push(m.text);ok=true}
       feed.add('ack',{seq:m.seq,op:m.op,ok,text:clean(m.text,600)},true);
     }
@@ -60,7 +60,9 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
   const listen=()=>reading??=(async()=>{try{await obey(await mail(last))}catch{}finally{reading=undefined}})();
 
   // One place that knows whether the agent is busy, finished or in trouble.
-  const state={end:null,trouble:null,seen:now(),tools:new Map(),armed:true,wake(){this.end=null;this.trouble=null;this.armed=false;this.seen=now()}};
+  const state={end:null,trouble:null,seen:now(),tools:new Map(),armed:true,busy:false,said:0,
+    // Nothing counts until the next turn starts. A message that joins a running turn starts none.
+    wake(){this.end=null;this.trouble=null;this.armed=this.busy;this.seen=now()}};
   async function follow(){
     const known=new Set([session]);
     for await(const e of server.events()){
@@ -89,6 +91,7 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
         result.usage.input+=(d.tokens?.input??0)+(d.tokens?.cache?.read??0);result.usage.output+=d.tokens?.output??0;result.usage.steps++;
       }
       if(helper)continue;
+      if(e.type.startsWith('session.execution.'))state.busy=e.type.endsWith('.started');
       if(e.type==='session.execution.started'){state.armed=true;state.end=null}
       else if(!state.armed)continue;
       else if(e.type==='session.execution.succeeded')state.end='ok';
@@ -98,7 +101,6 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
         state.trouble=d.error.type;feed.add('trouble',{text:clean(d.error.type,100)},true);
       }
     }
-    state.end??='closed';
   }
   const models=[...job.models];
   async function choose(){
@@ -131,7 +133,8 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
         await server.say(session,texts.hurry(Math.max(1,Math.round(remaining()/minute))));
       }catch{}
       if(state.end==='closed')return 'crashed';
-      if(state.end==='ok')return 'ok';
+      // A message sent just as the turn ended begins another one in a moment.
+      if(state.end==='ok'&&now()-state.said>2*tick)return 'ok';
       const oldest=Math.min(...[...state.tools.values()].map(t=>t.at),Infinity);
       const silent=now()-state.seen>quiet&&(oldest===Infinity||now()-oldest>20*minute);
       if(state.trouble||state.end==='failed'||silent){
@@ -184,7 +187,11 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
       feed.add('phase',{phase:'agent'},true);
       server=await start({env:env()});
       if(!await choose())throw new Error('No model');
-      void follow().catch(()=>{state.end='closed'});
+      void follow().then(()=>undefined,e=>e?.message??'unknown').then(why=>{
+        state.end??='closed';
+        if(why||state.end==='closed')feed.add('trouble',{text:clean('OpenCode closed: '+(server.why?.()||why||'its event stream ended'),600)},true);
+        if(why)state.end='closed';
+      });
       state.wake();
       await server.say(session,[job.prompt,...waiting.splice(0)].join('\n\n'));
       let rounds=job.rounds,reminded=0;
