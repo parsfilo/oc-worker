@@ -1,0 +1,8 @@
+{
+  "name": "oc-agent-action",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@actions/artifact": "6.3.1"
+  }
+}
