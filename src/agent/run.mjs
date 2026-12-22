@@ -53,7 +53,9 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
     }
   }
   const waiting=[];
-  const listen=async()=>{try{await obey(await mail(last))}catch{}};
+  // One reader at a time, so a message can never be acted on twice.
+  let reading;
+  const listen=()=>reading??=(async()=>{try{await obey(await mail(last))}catch{}finally{reading=undefined}})();
 
   // One place that knows whether the agent is busy, finished or in trouble.
   const state={end:null,trouble:null,seen:now(),tools:new Map(),armed:true,wake(){this.end=null;this.trouble=null;this.armed=false;this.seen=now()}};
@@ -138,11 +140,15 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
     // 1. The computer.
     for(const s of job.setup){
       feed.add('phase',{phase:'setup',name:s.name},true);
-      let shown=0,pending='';
+      let shown=0,pending='',ready=false;
       const r=await Promise.race([sh(s.run,s.minutes*minute,{onText(t){
         pending+=t;
         if(now()-shown>8*seconds){shown=now();feed.add('log',{name:s.name,text:clean(pending,500,true)});pending=''}
-      }}),(async()=>{while(!stop&&left()){await listen();await delay(4000)}return {code:130,tail:'stopped',ms:0}})()]);
+      }}),(async()=>{
+        while(!stop&&!ready&&left()){await listen();await delay(Math.min(2000,tick*2))}
+        return {code:130,tail:'stopped',ms:0};
+      })()]);
+      ready=true;
       result.setup.push({name:s.name,code:r.code,ms:r.ms});
       feed.add('setup',{name:s.name,code:r.code,ms:r.ms,...(r.code?{out:clean(r.tail,3000,true)}:{})},true);
       if(r.code){

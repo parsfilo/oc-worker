@@ -82,6 +82,15 @@ test('a missing verdict is asked for, and a question ends the run',async()=>{
   const q=await run({patch:false},({emit})=>{writeFileSync(join(here.out,'question.md'),'Which one?');done(emit)});
   assert.equal(q.result.status,'question');assert.equal(q.result.files['question.md'],'Which one?');
 });
+test('a message sent during preparation arrives once, and nobody listens twice afterwards',async()=>{
+  let readers=0,most=0;
+  const c=computer(),a=agent(({emit})=>setTimeout(()=>done(emit),120)),feed=createFeed();
+  const result=await runJob({job:{v:1,prompt:'Task',models:['opencode/one'],setup:[{name:'slow',run:'sleep 0.3',minutes:1}],checks:[],skills:[],plugins:[],mcp:{},config:{},outputs:[],patch:false,rounds:0,minutes:1},
+    id:{run:'1',repo:'me/w',sha:'a'.repeat(40),key:'k',target:'x/y',targetSha:c.sha},dirs:c.dirs,env:{...process.env},feed,start:async()=>a.server,tick:15,
+    mail:async after=>{readers++;most=Math.max(most,readers);await new Promise(r=>setTimeout(r,25));readers--;return after?[]:[{seq:1,op:'say',text:'early word'}]}});
+  assert.equal(result.status,'done');assert.equal(most,1);
+  assert.equal(a.calls.filter(x=>x[0]==='say'&&x[1].includes('early word')).length,1);
+});
 test('failed preparation is told to the agent instead of ending the work',async()=>{
   const r=await run({patch:false,setup:[{name:'broken',run:'echo no such package; exit 4',minutes:1}]},({n,emit,text})=>{if(n===0)assert.match(text,/"broken" \(exit 4\)[\s\S]*no such package/);done(emit)});
   assert.equal(r.result.status,'done');assert.equal(r.result.setup[0].code,4);
