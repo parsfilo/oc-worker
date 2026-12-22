@@ -18,11 +18,11 @@ export function readEnvFile(file,base){
   }
   return env;
 }
-/** Run one script. A program it leaves running (a display server, KiCad) keeps running after the script ends. */
-export function runShell(script,{cwd,env,timeoutMs,onText=()=>{},shell='bash',keep=20000}){
+/** Run one script. `strict` holds shell options: preparation stops at the first error, a live command behaves like a terminal. A program it leaves running (a display server, KiCad) keeps running after the script ends. */
+export function runShell(script,{cwd,env,timeoutMs,onText=()=>{},shell='bash',keep=20000,strict=[]}){
   return new Promise(done=>{
     const started=Date.now();let tail='',ended=false,timedOut=false;
-    const child=spawn(shell,['-eo','pipefail','-c',script],{cwd,env,stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32'});
+    const child=spawn(shell,[...strict,'-c',script],{cwd,env,stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32'});
     const take=chunk=>{const s=chunk.toString();tail=(tail+s).slice(-keep);onText(s)};
     child.stdout.on('data',take);child.stderr.on('data',take);
     const kill=()=>{timedOut=true;try{process.kill(process.platform==='win32'?child.pid:-child.pid,'SIGKILL')}catch{}};

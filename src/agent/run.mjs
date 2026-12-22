@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {clean} from './feed.mjs';
 import {readEnvFile,runShell} from './shell.mjs';
-import {applyCarried,collectChange} from './change.mjs';
+import {applyCarried,collectChange,untracked} from './change.mjs';
 
 // The model cannot go on but another one may.
 const modelTrouble=/^provider\.(?:rate-limit|free-limit|quota|no-route|internal|timeout|invalid-output|overloaded|unavailable)$/;
@@ -14,6 +14,7 @@ export const texts={
   outputs:missing=>'You have not written '+missing.join(' and ')+' yet. Write it now, exactly as the task describes, then finish.',
   empty:'You finished without changing any file. If the task really needs no change, write the reason to /tmp/oc/out/report.md. Otherwise do the work now.',
   switched:'The previous model stopped. Continue the same task from the current state of the files.',
+  hurry:m=>'About '+m+' minutes are left on this computer. Bring the work to a sound state now: finish or undo half-done edits, write the files you were asked for, and stop. Do not start long commands.',
   conflict:'An earlier change was applied to a newer version of the project and left conflict markers. Resolve them first, keeping the intent of both sides.'
 };
 function describeTool(name,input){
@@ -27,15 +28,15 @@ function describeTool(name,input){
  */
 export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,tick=1500,quiet=5*minute,shell='bash'}){
   const begun=now(),deadline=begun+job.minutes*minute;
-  const left=()=>Math.max(0,deadline-now());
+  const remaining=()=>Math.max(0,deadline-now());
   const envFile=join(dirs.state,'env');
   mkdirSync(dirs.out,{recursive:true});writeFileSync(envFile,'');
   const env=()=>readEnvFile(envFile,{...base,OC_ENV:envFile,OC_OUT:dirs.out,OC_STATE:dirs.state,OC_PROJECT:dirs.target});
   const result={v:1,run:id.run,repo:id.repo,sha:id.sha,key:id.key,target:id.target,targetSha:id.targetSha,status:'done',
     model:null,tried:[],checks:[],summary:'',files:{},patch:null,setup:[],usage:{input:0,output:0,steps:0}};
-  let last=0,stop=false,session,server,running=0;
+  let last=0,stop=false,warned=job.minutes<4,session,server,running=0;
   const execs=new Set();
-  const sh=(script,ms,extra={})=>runShell(script,{cwd:dirs.target,env:env(),timeoutMs:Math.max(1000,Math.min(ms,left())),shell,...extra});
+  const sh=(script,ms,extra={})=>runShell(script,{cwd:dirs.target,env:env(),timeoutMs:Math.max(1000,Math.min(ms,remaining())),shell,...extra});
 
   async function obey(rows){
     for(const m of rows){
@@ -120,7 +121,11 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
     for(;;){
       await listen();
       if(stop)return 'stopped';
-      if(!left())return 'timeout';
+      if(!remaining())return 'timeout';
+      if(!warned&&remaining()<Math.max(3*minute,job.minutes*minute*0.12)){
+        warned=true;
+        if(!state.end)try{await server.say(session,texts.hurry(Math.max(1,Math.round(remaining()/minute))))}catch{}
+      }
       if(state.end==='closed')return 'crashed';
       if(state.end==='ok')return 'ok';
       const oldest=Math.min(...[...state.tools.values()].map(t=>t.at),Infinity);
@@ -132,31 +137,33 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
       await delay(tick);
     }
   }
+  let left=[];
   const outputs=()=>job.outputs.filter(f=>!existsSync(join(dirs.out,f)));
   const asked=()=>existsSync(join(dirs.out,'question.md'));
-  const changed=()=>{try{const c=collectChange(dirs.target,id.targetSha);return c.patch||c.skipped.length?c:null}catch{return null}};
+  const changed=()=>{try{const c=collectChange(dirs.target,id.targetSha,left);return c.patch||c.skipped.length?c:null}catch{return null}};
 
   try{
     // 1. The computer.
     for(const s of job.setup){
       feed.add('phase',{phase:'setup',name:s.name},true);
       let shown=0,pending='',ready=false;
-      const r=await Promise.race([sh(s.run,s.minutes*minute,{onText(t){
+      const r=await Promise.race([sh(s.run,s.minutes*minute,{strict:['-eo','pipefail'],onText(t){
         pending+=t;
-        if(now()-shown>8*seconds){shown=now();feed.add('log',{name:s.name,text:clean(pending,500,true)});pending=''}
+        if(now()-shown>8*seconds&&now()-begun>5*seconds){shown=now();feed.add('log',{name:s.name,text:clean(pending,500,true)});pending=''}
       }}),(async()=>{
-        while(!stop&&!ready&&left()){await listen();await delay(Math.min(2000,tick*2))}
+        while(!stop&&!ready&&remaining()){await listen();await delay(Math.min(2000,tick*2))}
         return {code:130,tail:'stopped',ms:0};
       })()]);
       ready=true;
       result.setup.push({name:s.name,code:r.code,ms:r.ms});
-      feed.add('setup',{name:s.name,code:r.code,ms:r.ms,...(r.code?{out:clean(r.tail,3000,true)}:{})},true);
+      feed.add('setup',{name:s.name,code:r.code,ms:r.ms,out:clean(r.tail.trimEnd(),r.code?3000:300,true)},true);
       if(r.code){
         if(stop){result.status='stopped';return result}
         // The agent can often finish what a script could not, and it knows what is missing.
         waiting.push('Preparing this computer failed at "'+s.name+'" (exit '+r.code+'). Fix it if the task needs it. Last output:\n'+clean(r.tail,2500,true));
       }
     }
+    try{left=untracked(dirs.target)}catch{}
     if(job.carry){
       const fits=applyCarried(dirs.target,job.carry,dirs.state);
       feed.add('phase',{phase:'carried',fits},true);
@@ -166,7 +173,7 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
     // 2. The agent, or an open computer the manager drives.
     if(!job.prompt){
       feed.add('phase',{phase:'open'},true);
-      while(!stop&&left()){await listen();await delay(tick)}
+      while(!stop&&remaining()){await listen();await delay(tick)}
       await Promise.allSettled([...execs]);
       result.status=stop?'stopped':'timeout';
     }else{
@@ -193,14 +200,14 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
         feed.add('phase',{phase:'checks'},true);
         result.checks=[];
         for(const run of job.checks){
-          const r=await sh(run,30*minute);
+          const r=await sh(run,30*minute,{strict:['-o','pipefail']});
           result.checks.push({run,code:r.code,ms:r.ms,tail:clean(r.tail,4000,true)});
           feed.add('check',{run:clean(run,300),code:r.code,ms:r.ms,...(r.code?{out:clean(r.tail,2500,true)}:{})},true);
           await listen();
         }
         const failed=result.checks.filter(c=>c.code);
         if(!failed.length)break;
-        if(stop||!left()){result.status=stop?'stopped':'timeout';break}
+        if(stop||!remaining()){result.status=stop?'stopped':'timeout';break}
         if(rounds--<=0){result.status='checks_failed';break}
         feed.add('phase',{phase:'agent'},true);
         state.wake();await server.say(session,texts.checks(failed));
@@ -220,7 +227,7 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
   }
   let patch='';
   if(job.patch)try{
-    const c=collectChange(dirs.target,id.targetSha);
+    const c=collectChange(dirs.target,id.targetSha,left);
     patch=c.patch;result.patch={sha256:c.sha256,bytes:Buffer.byteLength(patch),skipped:c.skipped};
   }catch(e){result.patch=null;result.error=clean('Change could not be collected: '+e?.message,500)}
   result.minutes=Math.round((now()-begun)/6000)/10;

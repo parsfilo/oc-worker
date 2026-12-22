@@ -73,7 +73,7 @@ test('text is cut, stripped of colours and never carries a token',()=>{
 test('reports are spread over the whole run and news goes first',()=>{
   const p=createPace({deadline:3600_000,frames:300});
   p.sent(0);assert.equal(p.due(2000,true),false);assert.equal(p.due(3100,true),true);
-  assert.equal(p.due(11000,false),false);assert.equal(p.due(12100,false),true);
+  assert.equal(p.due(19000,false),false);assert.equal(p.due(20100,false),true);
   const poor=createPace({deadline:3600_000,frames:10});poor.sent(0);
   assert.equal(poor.due(60_000,false),false);assert.equal(poor.due(401_000,false),true);
   const none=createPace({deadline:10,frames:1});none.sent(0);assert.equal(none.due(9e9,true),false);

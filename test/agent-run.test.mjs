@@ -39,14 +39,14 @@ async function run(extra,script,mails=[]){
 const done=emit=>{emit('session.text.ended',{text:'All done.'});emit('session.execution.succeeded')};
 
 test('the computer is prepared, the agent works, and the checks prove it',async()=>{
-  const r=await run({setup:[{name:'tool',run:'echo ready; echo "TOOL=yes" >> "$OC_ENV"',minutes:1}],checks:['test "$TOOL" = yes','grep -q two a.txt']},({n,emit,text})=>{
-    if(n===0)assert.match(text,/^Task/);
+  const r=await run({setup:[{name:'tool',run:'echo ready; echo "TOOL=yes" >> "$OC_ENV"; echo x > built.txt',minutes:1}],checks:['test "$TOOL" = yes','grep -q two a.txt']},({n,emit,text})=>{
+    if(n===0){assert.match(text,/^Task/);writeFileSync(join(here.target,'opencode.json'),'{}');writeFileSync(join(here.target,'own.txt'),'mine\n')}
     if(n===1){assert.match(text,/\$ grep -q two a\.txt\nexit 1/);writeFileSync(join(here.target,'a.txt'),'two\n')}
     else writeFileSync(join(here.target,'a.txt'),'none\n');
     done(emit);
   });
   assert.equal(r.result.status,'done');assert.deepEqual(r.result.checks.map(c=>c.code),[0,0]);
-  assert.match(r.result.diff,/\+two/);assert.equal(r.result.summary,'All done.');
+  assert.match(r.result.diff,/\+two/);assert.match(r.result.diff,/own\.txt/);assert.doesNotMatch(r.result.diff,/built\.txt|opencode\.json/);assert.equal(r.result.summary,'All done.');
   assert.deepEqual(r.events.filter(e=>e.k==='setup').map(e=>[e.name,e.code]),[['tool',0]]);
 });
 test('a model that hits its limit is replaced and the work goes on',async()=>{
@@ -61,11 +61,18 @@ test('a model that hits its limit is replaced and the work goes on',async()=>{
 test('a message reaches the agent, a command runs on the computer, and stop ends it',async()=>{
   let release;
   const r=await run({patch:false},({n,emit})=>{if(n===0)release=true;},[
-    {seq:1,op:'exec',text:'echo hello from here',when:()=>release},{seq:2,op:'say',text:'Look at b'},{seq:3,op:'stop',text:''}]);
+    {seq:1,op:'exec',text:'yes | head -1; false; echo hello from here',when:()=>release},{seq:2,op:'say',text:'Look at b'},{seq:3,op:'stop',text:''}]);
   assert.equal(r.result.status,'stopped');
   assert.ok(r.calls.some(c=>c[0]==='say'&&/Message from the manager:\nLook at b/.test(c[1])));
   const exec=r.events.find(e=>e.k==='exec');assert.equal(exec.code,0);assert.match(exec.out,/hello from here/);
   assert.deepEqual(r.events.filter(e=>e.k==='ack').map(e=>[e.seq,e.ok]),[[1,true],[2,true],[3,true]]);
+});
+test('the agent hears that time is running out, and a late one is stopped',async()=>{
+  const c=computer(),a=agent(({text,emit})=>{if(/minutes are left/.test(text))setTimeout(()=>done(emit),20)}),feed=createFeed();
+  let clock=0;
+  const result=await runJob({job:{v:1,prompt:'Task',models:['opencode/one'],setup:[],checks:[],skills:[],plugins:[],mcp:{},config:{},outputs:[],patch:false,rounds:0,minutes:30},
+    id:{run:'1',repo:'me/w',sha:'a'.repeat(40),key:'k',target:'x/y',targetSha:c.sha},dirs:c.dirs,env:{...process.env},feed,start:async()=>a.server,tick:15,quiet:1e12,now:()=>clock+=4000,mail:async()=>[]});
+  assert.equal(result.status,'done');assert.equal(a.calls.filter(x=>x[0]==='say').length,2);
 });
 test('a computer without an agent stays open for commands',async()=>{
   const r=await run({prompt:'',models:[],patch:false},()=>{},[{seq:1,op:'exec',text:'pwd'},{seq:2,op:'stop',text:''}]);
