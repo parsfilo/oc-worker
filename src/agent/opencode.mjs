@@ -23,12 +23,12 @@ export async function startOpenCode(job,{cwd,env,skillDirs,log,command='opencode
     {cwd,env:{...env,OPENCODE_SERVER_PASSWORD:password,
       // Inline settings outrank whatever the project itself configures.
       OPENCODE_CONFIG_CONTENT:JSON.stringify(settings(job,skillDirs))},stdio:['ignore','pipe','pipe']});
-  let dead=false;
-  child.on('error',()=>{dead=true});child.on('exit',()=>{dead=true});
-  child.stdout?.on('data',()=>{});child.stderr?.on('data',d=>log?.(d.toString()));
+  let dead=false,why='',said='';
+  child.on('error',e=>{dead=true;why=e.message});child.on('exit',(code,signal)=>{dead=true;why='exit '+(signal??code)});
+  child.stdout?.on('data',()=>{});child.stderr?.on('data',d=>{said=(said+d).slice(-600);log?.(d.toString())});
   const connection=connect('http://127.0.0.1:'+port+'/api/',password,()=>dead);
   await connection.open();
-  return {...connection,stop(){connection.close();child.kill('SIGKILL')}};
+  return {...connection,why:()=>dead?(why+' '+said).trim():'',stop(){connection.close();child.kill('SIGKILL')}};
 }
 export function connect(base,password,dead=()=>false){
   const headers={'content-type':'application/json',authorization:'Basic '+Buffer.from('opencode:'+password).toString('base64')};
@@ -44,7 +44,8 @@ export function connect(base,password,dead=()=>false){
     for(let i=0;i<160&&!dead();i++){
       try{
         const r=await fetch(base+'event',{headers,signal:life.signal});
-        if(r.ok&&r.body){stream=r.body;return}
+        // Read from here on: a body nobody reads is cancelled when its response is cleaned from memory.
+        if(r.ok&&r.body){stream=r.body.values();return}
         await r.body?.cancel();
       }catch{}
       await delay(250);
