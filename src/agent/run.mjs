@@ -4,9 +4,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {clean} from './feed.mjs';
 import {readEnvFile,runShell} from './shell.mjs';
 import {applyCarried,collectChange,untracked} from './change.mjs';
+import {inOrder,modelTrouble,trouble} from './probe.mjs';
 
-// The model cannot go on but another one may.
-const modelTrouble=/^provider\.(?:rate-limit|free-limit|quota|no-route|internal|timeout|invalid-output|overloaded|unavailable)$/;
 const seconds=1000,minute=60*seconds;
 export const texts={
   checks:failed=>'These commands must succeed and do not yet. Find the cause, fix it, and run them again yourself before you finish.\n\n'+
@@ -24,9 +23,9 @@ function describeTool(name,input){
 }
 /**
  * Prepare the computer, run the agent, answer messages, prove the result.
- * `mail(after)` returns new messages. `feed` receives everything worth showing.
+ * `mail(after)` returns new messages. `feed` receives everything worth showing. `probe` asks which models answer from here.
  */
-export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,tick=1500,quiet=5*minute,shell}){
+export async function runJob({job,id,dirs,env:base,mail,feed,start,probe,now=Date.now,tick=1500,quiet=5*minute,shell}){
   const begun=now(),deadline=begun+job.minutes*minute;
   const remaining=()=>Math.max(0,deadline-now());
   const envFile=join(dirs.state,'env');
@@ -102,7 +101,7 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
       }
     }
   }
-  const models=[...job.models];
+  let models=[...job.models];
   async function choose(){
     const model=models.shift();
     if(!model)return false;
@@ -149,8 +148,19 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
   const asked=()=>existsSync(join(dirs.out,'question.md'));
   const changed=()=>{try{const c=collectChange(dirs.target,id.targetSha,left);return c.patch||c.skipped.length?c:null}catch{return null}};
 
-  try{
-    // 1. The computer.
+  /** Prepare and work. Returning early leaves what was reached so far. */
+  async function work(){
+    // 1. The computer, unless nobody would work on it.
+    if(probe&&job.prompt&&job.setup.length){
+      feed.add('phase',{phase:'setup',name:'models'},true);
+      const found=await probe({models,env:env(),stopped:()=>control.stop||!remaining(),beat:listen}).catch(()=>undefined);
+      if(control.stop){result.status='stopped';return}
+      if(found&&found.refused.length===models.length){
+        result.status='model_limit';result.tried=[...found.refused];result.model=found.refused.at(-1);
+        feed.add('trouble',{text:trouble(found.refused)},true);return;
+      }
+      if(found)models=inOrder(models,found);
+    }
     for(const s of job.setup){
       feed.add('phase',{phase:'setup',name:s.name},true);
       let shown=0,pending='';control.ready=false;
@@ -165,7 +175,7 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
       result.setup.push({name:s.name,code:r.code,ms:r.ms});
       feed.add('setup',{name:s.name,code:r.code,ms:r.ms,out:clean(r.tail.trimEnd(),r.code?3000:300,true)},true);
       if(r.code){
-        if(control.stop){result.status='stopped';return result}
+        if(control.stop){result.status='stopped';return}
         // The agent can often finish what a script could not, and it knows what is missing.
         waiting.push('Preparing this computer failed at "'+s.name+'" (exit '+r.code+'). Fix it if the task needs it. Last output:\n'+clean(r.tail,2500,true));
       }
@@ -225,7 +235,8 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
         state.wake();await server.say(session,texts.checks(failed));
       }
     }
-  }catch(e){
+  }
+  try{await work()}catch(e){
     result.status='error';result.error=clean(e?.message,500);feed.add('trouble',{text:result.error},true);
   }finally{
     try{if(session&&!state.end)await server.interrupt(session)}catch{}
@@ -233,7 +244,7 @@ export async function runJob({job,id,dirs,env:base,mail,feed,start,now=Date.now,
   }
   // 3. What is left behind.
   await Promise.race([Promise.allSettled([...execs]),delay(5000)]);
-  for(const f of ['report.md','verdict.json','cards.json','question.md','setup.sh']){
+  for(const f of ['report.md','verdict.json','cards.json','question.md','setup.sh','lesson.md']){
     const p=join(dirs.out,f);
     if(existsSync(p)&&statSync(p).size<=400000)result.files[f]=clean(readFileSync(p,'utf8'),60000);
   }

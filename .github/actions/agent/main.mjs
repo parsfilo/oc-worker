@@ -12,6 +12,7 @@ import {createPace} from '../../../src/agent/pace.mjs';
 import {cleanEnv} from '../../../src/agent/shell.mjs';
 import {placeSkills} from '../../../src/agent/skills.mjs';
 import {startOpenCode} from '../../../src/agent/opencode.mjs';
+import {probeModels} from '../../../src/agent/probe.mjs';
 import {runJob} from '../../../src/agent/run.mjs';
 
 const id=identity(process.env),job=unpackJob(process.env.OC_JOB??'');
@@ -68,7 +69,9 @@ async function fetchKit(){
   return at?[at]:[];
 }
 const kitDirs=job.kit?fetchKit():Promise.resolve([]);
-const result=await runJob({job,id,dirs,env,mail,feed,start:async({env})=>startOpenCode(job,{cwd:dirs.target,env,skillDirs:[...skillDirs,...await kitDirs]})});
+// Asked away from the project and without its tools, so that nothing but the model is waited for.
+const probe=({env,...x})=>probeModels({...x,start:()=>startOpenCode({...job,mcp:{},plugins:[],config:{}},{cwd:dirs.state,env,skillDirs:[]})});
+const result=await runJob({job,id,dirs,env,mail,feed,probe,start:async({env})=>startOpenCode(job,{cwd:dirs.target,env,skillDirs:[...skillDirs,...await kitDirs]})});
 finished=true;await reporting;
 while(feed.pending&&number<limits.frames+20)await send();
 const saved=await put('agent-result-'+id.run,{'result.json':JSON.stringify({...result,frames:number}),'patch.diff':result.diff},7);
