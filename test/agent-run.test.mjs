@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createFeed} from '../src/agent/feed.mjs';
+import {inOrder,probeModels} from '../src/agent/probe.mjs';
 import {runJob} from '../src/agent/run.mjs';
 import {runShell} from '../src/agent/shell.mjs';
 const git=(cwd,...a)=>execFileSync('git',a,{cwd,stdio:['ignore','pipe','pipe']}).toString().trim();
@@ -157,4 +158,41 @@ test('a program left running does not hold the script, and a slow script is stop
   assert.equal(r.code,0);assert.ok(r.ms<5000);assert.match(r.tail,/started/);
   const slow=await runShell('sleep 30',{cwd:dir,env:process.env,timeoutMs:300});
   assert.equal(slow.code,124);assert.equal(slow.timedOut,true);
+});
+/** Stands in for OpenCode while the models are asked: `answers` says what each one does. */
+function asked(answers){
+  const queue=[],calls=[];let wake=()=>{};
+  const emit=(sessionID,type,data={})=>{queue.push({type,data:{sessionID,...data}});wake()};
+  return {calls,start:async()=>({
+    async *events(){for(;;){while(queue.length)yield queue.shift();await new Promise(r=>{wake=r})}},
+    create:async m=>{calls.push(m);return 's-'+m},stop(){calls.push('stop')},interrupt:async()=>{calls.push('interrupt')},
+    say:async id=>{const a=answers[id.slice(2)];if(a==='ok')emit(id,'session.execution.succeeded');else if(a==='retry')emit(id,'session.retry.scheduled',{attempt:2,at:0,error:{type:'provider.rate-limit'}});else if(a)emit(id,'session.execution.failed',{error:{type:a}})}
+  })};
+}
+const ask=(answers,extra={})=>{const a=asked(answers);return probeModels({models:Object.keys(answers),start:a.start,tick:5,each:60,...extra}).then(found=>({found,calls:a.calls}))};
+test('models are asked one after the other until one answers',async()=>{
+  const r=await ask({a:'provider.free-limit',b:'retry',c:'ok',d:'ok'});
+  assert.deepEqual(r.found,{model:'c',refused:['a','b']});assert.deepEqual(r.calls,['a','b','c','stop']);
+  assert.deepEqual(inOrder(['a','b','c','d'],r.found),['c','d','a','b']);
+  // Silence and unknown trouble are no refusal.
+  const open=await ask({a:'provider.quota',b:'',c:'provider.auth'});assert.deepEqual(open.found,{refused:['a']});assert.ok(open.calls.includes('interrupt'));
+});
+test('nothing is prepared when every model refuses, and who answered works first',async()=>{
+  const setup=[{name:'tool',run:'echo x > "$OC_STATE/prepared"',minutes:1}],start=()=>{throw new Error('must not start')};
+  const go=(probe,script=({emit})=>done(emit),startWith)=>{
+    const c=computer(),a=agent(script),feed=createFeed();
+    const job={v:1,prompt:'Task',models:['opencode/one','opencode/two'],setup,checks:[],skills:[],plugins:[],mcp:{},config:{},outputs:[],patch:true,rounds:2,minutes:1};
+    return runJob({job,id:{run:'1',repo:'me/w',sha:'a'.repeat(40),key:'k',target:'x/y',targetSha:c.sha},dirs:c.dirs,env:{...process.env},feed,probe,start:startWith??(async()=>a.server),tick:15,mail:async()=>[]})
+      .then(result=>({result,calls:a.calls,prepared:existsSync(join(c.dirs.state,'prepared'))}));
+  };
+  const none=await go(async({models})=>({refused:models}),undefined,start);
+  assert.equal(none.result.status,'model_limit');assert.deepEqual(none.result.tried,['opencode/one','opencode/two']);assert.equal(none.prepared,false);assert.equal(none.result.diff,'');assert.equal(typeof none.result.minutes,'number');
+  const second=await go(async()=>({model:'opencode/two',refused:['opencode/one']}));
+  assert.equal(second.result.status,'done');assert.equal(second.prepared,true);assert.deepEqual(second.calls[0],['create','opencode/two']);
+  // Asking is a help, not a condition.
+  const broken=await go(async()=>{throw new Error('no')});assert.equal(broken.result.status,'done');assert.deepEqual(broken.calls[0],['create','opencode/one']);
+});
+test('a lesson for later work is brought back',async()=>{
+  const r=await run({patch:false},({emit})=>{writeFileSync(join(here.out,'lesson.md'),'Build dist again.');done(emit)});
+  assert.equal(r.result.files['lesson.md'],'Build dist again.');
 });
