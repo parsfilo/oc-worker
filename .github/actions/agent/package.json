@@ -1,0 +1,8 @@
+{
+  "name": "oc-agent-action",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@opencode/cli": "2.7.0"
+  }
+}

@@ -1,0 +1,5 @@
+name: Run worker
+description: Bootstraps via OIDC, connects to the direct control channel, runs one isolated job, transfers files privately and cleans up.
+runs:
+  using: node24
+  main: main.mjs

@@ -1,0 +1,53 @@
+name: Worker
+run-name: Worker
+on:
+  workflow_dispatch:
+    inputs:
+      launch_ref:
+        description: Opaque launch reference
+        required: true
+        type: string
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  worker:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: worker
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Preflight
+        env:
+          OC_LAUNCH_REF: ${{ inputs.launch_ref }}
+          OC_CONTROL_URL: ${{ secrets.OC_CONTROL_URL }}
+          OC_OIDC_AUDIENCE: ${{ secrets.OC_OIDC_AUDIENCE }}
+          OC_RUNTIME_CLASS: ${{ vars.OC_RUNTIME_CLASS }}
+        run: node worker/src/agent/cli.mjs
+      - name: Install runtime
+        run: |
+          cd worker/.github/actions/agent
+          npm ci --ignore-scripts --no-audit --no-fund
+          (cd node_modules/@opencode/cli && node postinstall.mjs)
+          expected=$(node -p 'require("./package.json").dependencies["@opencode/cli"]')
+          actual=$(node_modules/.bin/opencode --version)
+          test "$actual" = "opencode v$expected" || { echo "Installed OpenCode does not match approved runtime" >&2; exit 1; }
+          echo "Validated OpenCode runtime $expected"
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Run worker
+        uses: ./worker/.github/actions/agent
+        env:
+          OC_LAUNCH_REF: ${{ inputs.launch_ref }}
+          OC_CONTROL_URL: ${{ secrets.OC_CONTROL_URL }}
+          OC_OIDC_AUDIENCE: ${{ secrets.OC_OIDC_AUDIENCE }}
+          OC_RUNTIME_CLASS: ${{ vars.OC_RUNTIME_CLASS }}
+          OC_ROOT: /tmp/oc

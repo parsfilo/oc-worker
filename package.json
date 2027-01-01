@@ -1,0 +1,13 @@
+{
+  "name": "oc-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "smoke": "node src/worker.mjs smoke"
+  }
+}
